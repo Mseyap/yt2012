@@ -168,8 +168,28 @@
 			<label for="watch-enable-stats-countback">enable_stats_countback</label><br>
 			<input type="checkbox" id="watch-exclude-cs" title="ukrywa twoje komentarze w /comment_search">
 			<label for="watch-exclude-cs">exclude_cs</label><br>
-			<input type="checkbox" id="watch-sponsorblock" title="automatycznie pomija segmenty SponsorBlock (sponsor, intro, outro, ...)">
+			<input type="checkbox" id="watch-sponsorblock" onclick="if(!this.checked){['sponsor','selfpromo','interaction','intro','outro','preview','hook','filler','music-offtopic'].forEach(function(c){document.getElementById('watch-sponsorblock-'+c).checked=false;});}" title="skips SponsorBlock segments. check categories below to limit what is skipped; none checked = all categories">
 			<label for="watch-sponsorblock">sponsorblock</label><br>
+			<div style="margin-left: 20px;">
+				<input type="checkbox" id="watch-sponsorblock-sponsor" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="paid promotion / sponsor spot">
+				<label for="watch-sponsorblock-sponsor">sponsor</label><br>
+				<input type="checkbox" id="watch-sponsorblock-selfpromo" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="unpaid / self promotion (merch, Patreon, etc.)">
+				<label for="watch-sponsorblock-selfpromo">selfpromo</label><br>
+				<input type="checkbox" id="watch-sponsorblock-interaction" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="interaction reminder (like, subscribe, comment)">
+				<label for="watch-sponsorblock-interaction">interaction</label><br>
+				<input type="checkbox" id="watch-sponsorblock-intro" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="intro animation / intermission">
+				<label for="watch-sponsorblock-intro">intro</label><br>
+				<input type="checkbox" id="watch-sponsorblock-outro" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="endcards / credits">
+				<label for="watch-sponsorblock-outro">outro</label><br>
+				<input type="checkbox" id="watch-sponsorblock-preview" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="preview / recap">
+				<label for="watch-sponsorblock-preview">preview</label><br>
+				<input type="checkbox" id="watch-sponsorblock-hook" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="hook / greetings">
+				<label for="watch-sponsorblock-hook">hook</label><br>
+				<input type="checkbox" id="watch-sponsorblock-filler" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="filler tangent / joke">
+				<label for="watch-sponsorblock-filler">filler</label><br>
+				<input type="checkbox" id="watch-sponsorblock-music-offtopic" onclick="if(this.checked){document.getElementById('watch-sponsorblock').checked=true;}" title="non-music section (in music videos)">
+				<label for="watch-sponsorblock-music-offtopic">music_offtopic</label><br>
+			</div>
 			<input type="checkbox" id="watch-exp-related" title="pokazuje tylko stare podobne filmy bazując na tagach oglądanego filmu">
 			<label for="watch-exp-related">exp_related</label><br>
 			<input type="checkbox" id="watch-exp-sabr" title="używa technologii SABR do odtwarzania filmów. szybszy start odtwarzania, wymaga jednak lepszego sprzętu.">

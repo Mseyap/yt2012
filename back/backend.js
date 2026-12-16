@@ -8149,7 +8149,28 @@ app.get("/sponsorblock", (req, res) => {
         res.status(400).json({"error": "invalid video id"})
         return
     }
-    let cached = sponsorBlockCache.get(videoId)
+
+    // categories chosen in /yt2009_flags.htm (comma separated); empty = all
+    let requestedCategories = []
+    if(req.query.categories) {
+        if(Array.isArray(req.query.categories)) {
+            requestedCategories = req.query.categories.join(",").split(",")
+        } else {
+            requestedCategories = req.query.categories.toString().split(",")
+        }
+        requestedCategories = requestedCategories
+            .map(c => c.trim())
+            .filter((c, i, list) => (
+                sponsorBlockCategories.includes(c)
+                && list.indexOf(c) === i
+            ))
+    }
+    if(!requestedCategories.length) {
+        requestedCategories = sponsorBlockCategories.slice()
+    }
+
+    let cacheKey = videoId + "|" + requestedCategories.slice().sort().join(",")
+    let cached = sponsorBlockCache.get(cacheKey)
     if(cached && cached.expires > Date.now()) {
         res.json(cached.data)
         return
@@ -8164,7 +8185,7 @@ app.get("/sponsorblock", (req, res) => {
                      .substring(0, 5)
     let sbUrl = "https://sponsor.ajay.app/api/skipSegments/" + hashPrefix
               + "?categories=" + encodeURIComponent(
-                    JSON.stringify(sponsorBlockCategories)
+                    JSON.stringify(requestedCategories)
                 )
               + "&actionTypes=" + encodeURIComponent(JSON.stringify(["skip"]))
               + "&trimUUIDs=5"
@@ -8196,7 +8217,7 @@ app.get("/sponsorblock", (req, res) => {
                        .sort((a, b) => a.start - b.start)
         let payload = {"videoID": videoId, "segments": segments}
         if(sponsorBlockCache.size > 500) sponsorBlockCache.clear()
-        sponsorBlockCache.set(videoId, {
+        sponsorBlockCache.set(cacheKey, {
             "expires": Date.now() + (1000 * 60 * 15),
             "data": payload
         })

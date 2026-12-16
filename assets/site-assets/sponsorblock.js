@@ -35,8 +35,24 @@ videoID, like the SponsorBlock extension does).
         "music_offtopic": "#ff9900"
     }
 
+    var ALL_CATEGORIES = [
+        "sponsor", "selfpromo", "interaction", "intro", "outro",
+        "preview", "hook", "filler", "music_offtopic"
+    ]
+
     function sponsorBlockEnabled() {
-        return document.cookie.indexOf("sponsorblock") !== -1
+        var match = document.cookie.match(/(?:^|;\s*)watch_flags=([^;]*)/)
+        if(!match) return false
+        var flags = decodeURIComponent(match[1]).split(":")
+        return flags.indexOf("sponsorblock") !== -1
+    }
+
+    function getSelectedCategories() {
+        // watch flags are stored as sponsorblock_<category> in watch_flags
+        var selected = ALL_CATEGORIES.filter(function(category) {
+            return document.cookie.indexOf("sponsorblock_" + category) !== -1
+        })
+        return selected.length ? selected : ALL_CATEGORIES.slice()
     }
 
     function getVideoId() {
@@ -181,7 +197,10 @@ videoID, like the SponsorBlock extension does).
             }
         }
 
-        fetch("/sponsorblock?video_id=" + encodeURIComponent(videoId), {
+        fetch("/sponsorblock?video_id=" + encodeURIComponent(videoId)
+            + "&categories=" + encodeURIComponent(
+                getSelectedCategories().join(",")
+            ), {
             "credentials": "same-origin"
         }).then(function(r) {
             return r.ok ? r.json() : null
