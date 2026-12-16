@@ -34,7 +34,7 @@ var languageData_EN = {
 
 
         "results-author-old-names": "if the creator has a /user/ link, use the name from it instead of their current name.",
-        "results-only-old": "only shows videos uploaded in a specified time range (default before 2010-04-01)",
+        "results-only-old": "only shows videos uploaded in a specified time range (default before 2013-01-01)",
         "results-realistic-view-count": "more realistic for 2009 view counts",
         "results-remove-username-space": "removes spaces from usernames",
         "results-username-asciify": "remove special characters from usernames",
@@ -48,7 +48,7 @@ var languageData_EN = {
         "channel-index-contribute": "visited channels will be visible in /channels",
         "channel-no-community": "disables the Recent Activity window that shows community tab posts",
         "channel-no-live": "disables the Live tab that shows channel's current live streams",
-        "channel-only-old": "will only show videos uploaded in the specified date range on channels (default before 2010-04-01)",
+        "channel-only-old": "will only show videos uploaded in the specified date range on channels (default before 2013-01-01)",
         "channel-realistic-view-count": "more realistic for 2009 view counts",
         "channel-remove-username-space": "removes spaces from usernames",
         "channel-show-times": "shows time durations of videos",
@@ -132,9 +132,9 @@ var languageData_EN = {
         - comments - channel comments",
 
         "#results-only-old-expander": "only_old syntax (YYYY-MM-DD):<br>\
-        - 1 date - e.g. <b>2010-04-01</b> - will only show videos uploaded before that date<br>\
-        - 2 dates (space-separated) - e.g. <b>2007-01-01 2010-04-01</b> - will only show videos uploaded between those dates<br>\
-        - leaving this box empty - standard behavior - will only show videos uploaded before 2010-04-01.",
+        - 1 date - e.g. <b>2013-01-01</b> - will only show videos uploaded before that date<br>\
+        - 2 dates (space-separated) - e.g. <b>2007-01-01 2013-01-01</b> - will only show videos uploaded between those dates<br>\
+        - leaving this box empty - standard behavior - will only show videos uploaded before 2013-01-01.",
 
         "#watch-distill-description-expander": "distill_description modes:<br>\
         - poor - removes emojis and hashtags<br>\
@@ -149,7 +149,7 @@ var languageData_EN = {
         "#flag-preset-intro": "if you don't know what flags you should pick, you can use one of the presets here.",
         "#focus-new-preset-description": "show new data where possible",
         "#daily-preset-description": "new data + faster page loads",
-        "#oldvids-preset-description": "only show old videos, show dialed-back stats for an &quot;old&quot; experience, old comments",
+        "#oldvids-preset-description": "only show videos from 2012 or older, show dialed-back stats for an &quot;old&quot; experience, old comments",
         "#wayback-preset-description": "oldvids + wayback machine data where possible",
 
         "#toggle-f-ref": "(click here for flash player settings)",

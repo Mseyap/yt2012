@@ -493,7 +493,7 @@ module.exports = {
                     onlyOld = onlyOld.split(" ")[1]
                 }
                 if(onlyOld.length == 0) {
-                    onlyOld = "2010-04-01"
+                    onlyOld = "2013-01-01"
                 }
                 cutoffDate = onlyOld
             } else {
@@ -520,7 +520,7 @@ module.exports = {
                     // flags
                     let uploadDate = video.upload
 
-                    let onlyOld = "before:2010-04-01"
+                    let onlyOld = "before:2013-01-01"
                     let yearsDiff = 13;
                     if(flags.includes("only_old")) {
                         onlyOld = this.handle_only_old(flags);
@@ -914,7 +914,7 @@ module.exports = {
             resultSyntax = "before:" + onlyOldFlag.replace("only_old", "")
         } else {
             // no dates
-            resultSyntax = "before:2010-04-01"
+            resultSyntax = "before:2013-01-01"
         }
 
         // adaptive_old - current day/month but only_old year

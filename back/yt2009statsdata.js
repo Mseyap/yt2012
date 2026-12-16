@@ -396,7 +396,7 @@ module.exports = {
                           && req.headers.cookie.includes("enable_stats_countback")
         let today = isoDate(Date.now())
         if(chartCountback) {
-            today = "2010-04-01"
+            today = "2013-01-01"
         }
         let videoKeyword = utils.exp_related_keyword(v.tags, v.title)
                                 .replace(/\"/g, "")

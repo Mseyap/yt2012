@@ -328,7 +328,7 @@ module.exports = {
 
         let searchHTML = ``
         if((req.headers.cookie || "").includes("old_experience=1")) {
-            query += " before:2010-04-01"
+            query += " before:2013-01-01"
         }
         ytsearch.get_search(query, "", "", (data => {
             let videoIndex = 0;
@@ -639,7 +639,7 @@ module.exports = {
             // only_old/old_experience
             if((req.headers.cookie || "").includes("old_experience=1")) {
                 ytsearch.get_search(
-                    `"${data.name}" before:2010-04-01`,
+                    `"${data.name}" before:2013-01-01`,
                     "realistic_view_count;fake_dates2012",
                     "",
                     (data) => {

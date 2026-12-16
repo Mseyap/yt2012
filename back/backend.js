@@ -6107,11 +6107,11 @@ app.get("/insight_ajax", (req, res) => {
                 let date3 = amDate(Date.now())
                 let datesScaled = false;
                 dateDiff = (new Date(Date.now()) - new Date(data.upload)) / 2
-                if(new Date(data.upload) < new Date("2010-04-01")
+                if(new Date(data.upload) < new Date("2013-01-01")
                 && (req.headers.cookie
                 && req.headers.cookie.includes("enable_stats_countback"))) {
-                    date3 = amDate("2010-04-01")
-                    dateDiff = (new Date("2010-04-01") - new Date(date1)) / 2
+                    date3 = amDate("2013-01-01")
+                    dateDiff = (new Date("2013-01-01") - new Date(date1)) / 2
                     datesScaled = true
                 }
                 let date2 = amDate(new Date(date1).getTime() + dateDiff)

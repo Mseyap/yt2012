@@ -1528,7 +1528,7 @@ module.exports = {
                         onlyOld = onlyOld.split(" ")[1]
                     }
                     if(onlyOld.length == 0) {
-                        onlyOld = "2010-04-01"
+                        onlyOld = "2013-01-01"
                     }
                     cutoffDate = onlyOld
                 } else {

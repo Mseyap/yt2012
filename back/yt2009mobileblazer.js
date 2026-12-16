@@ -306,7 +306,7 @@ module.exports = {
         }
 
         if(q.includes(" +only_old")) {
-            q = q.replace(" +only_old", " before:2010-04-01")
+            q = q.replace(" +only_old", " before:2013-01-01")
         }
 
         let response = {
