@@ -13,14 +13,10 @@
 
 var jspb = require('google-protobuf');
 var goog = jspb;
-var global =
-    (typeof globalThis !== 'undefined' && globalThis) ||
-    (typeof window !== 'undefined' && window) ||
-    (typeof global !== 'undefined' && global) ||
-    (typeof self !== 'undefined' && self) ||
-    (function () { return this; }).call(null) ||
-    Function('return this')();
+var global = (function() { return this || window || global || self || Function('return this')(); }).call(null);
 
+var creator_request_pb = require('./creator_request_pb.js');
+goog.object.extend(proto, creator_request_pb);
 goog.exportSymbol('proto.bare_android_request.root', null, global);
 goog.exportSymbol('proto.bare_android_request.root.contextType', null, global);
 goog.exportSymbol('proto.bare_android_request.root.contextType.clientType', null, global);
@@ -128,7 +124,13 @@ proto.bare_android_request.root.toObject = function(includeInstance, msg) {
   var f, obj = {
     contextList: jspb.Message.toObjectList(msg.getContextList(),
     proto.bare_android_request.root.contextType.toObject, includeInstance),
-    browseid: jspb.Message.getFieldWithDefault(msg, 2, "")
+    browseid: jspb.Message.getFieldWithDefault(msg, 2, ""),
+    params: jspb.Message.getFieldWithDefault(msg, 3, ""),
+    query: msg.getQuery_asB64(),
+    continuation: jspb.Message.getFieldWithDefault(msg, 7, ""),
+    creatorquery: jspb.Message.getFieldWithDefault(msg, 11, ""),
+    navigationtype: jspb.Message.getFieldWithDefault(msg, 15, 0),
+    chipconfig: (f = msg.getChipconfig()) && creator_request_pb.creatorChipConfig.toObject(includeInstance, f)
   };
 
   if (includeInstance) {
@@ -174,6 +176,31 @@ proto.bare_android_request.root.deserializeBinaryFromReader = function(msg, read
       var value = /** @type {string} */ (reader.readString());
       msg.setBrowseid(value);
       break;
+    case 3:
+      var value = /** @type {string} */ (reader.readString());
+      msg.setParams(value);
+      break;
+    case 4:
+      var value = /** @type {!Uint8Array} */ (reader.readBytes());
+      msg.setQuery(value);
+      break;
+    case 7:
+      var value = /** @type {string} */ (reader.readString());
+      msg.setContinuation(value);
+      break;
+    case 11:
+      var value = /** @type {string} */ (reader.readString());
+      msg.setCreatorquery(value);
+      break;
+    case 15:
+      var value = /** @type {number} */ (reader.readInt32());
+      msg.setNavigationtype(value);
+      break;
+    case 18:
+      var value = new creator_request_pb.creatorChipConfig;
+      reader.readMessage(value,creator_request_pb.creatorChipConfig.deserializeBinaryFromReader);
+      msg.setChipconfig(value);
+      break;
     default:
       reader.skipField();
       break;
@@ -216,6 +243,49 @@ proto.bare_android_request.root.serializeBinaryToWriter = function(message, writ
     writer.writeString(
       2,
       f
+    );
+  }
+  f = message.getParams();
+  if (f.length > 0) {
+    writer.writeString(
+      3,
+      f
+    );
+  }
+  f = message.getQuery_asU8();
+  if (f.length > 0) {
+    writer.writeBytes(
+      4,
+      f
+    );
+  }
+  f = message.getContinuation();
+  if (f.length > 0) {
+    writer.writeString(
+      7,
+      f
+    );
+  }
+  f = message.getCreatorquery();
+  if (f.length > 0) {
+    writer.writeString(
+      11,
+      f
+    );
+  }
+  f = /** @type {number} */ (jspb.Message.getField(message, 15));
+  if (f != null) {
+    writer.writeInt32(
+      15,
+      f
+    );
+  }
+  f = message.getChipconfig();
+  if (f != null) {
+    writer.writeMessage(
+      18,
+      f,
+      creator_request_pb.creatorChipConfig.serializeBinaryToWriter
     );
   }
 };
@@ -376,7 +446,8 @@ proto.bare_android_request.root.contextType.clientType.prototype.toObject = func
 proto.bare_android_request.root.contextType.clientType.toObject = function(includeInstance, msg) {
   var f, obj = {
     clientnumber: jspb.Message.getFieldWithDefault(msg, 16, 0),
-    clientversion: jspb.Message.getFieldWithDefault(msg, 17, "")
+    clientversion: jspb.Message.getFieldWithDefault(msg, 17, ""),
+    d: jspb.Message.getFieldWithDefault(msg, 46, 0)
   };
 
   if (includeInstance) {
@@ -421,6 +492,10 @@ proto.bare_android_request.root.contextType.clientType.deserializeBinaryFromRead
       var value = /** @type {string} */ (reader.readString());
       msg.setClientversion(value);
       break;
+    case 46:
+      var value = /** @type {number} */ (reader.readInt32());
+      msg.setD(value);
+      break;
     default:
       reader.skipField();
       break;
@@ -464,6 +539,13 @@ proto.bare_android_request.root.contextType.clientType.serializeBinaryToWriter =
       f
     );
   }
+  f = message.getD();
+  if (f !== 0) {
+    writer.writeInt32(
+      46,
+      f
+    );
+  }
 };
 
 
@@ -500,6 +582,24 @@ proto.bare_android_request.root.contextType.clientType.prototype.getClientversio
  */
 proto.bare_android_request.root.contextType.clientType.prototype.setClientversion = function(value) {
   return jspb.Message.setProto3StringField(this, 17, value);
+};
+
+
+/**
+ * optional int32 d = 46;
+ * @return {number}
+ */
+proto.bare_android_request.root.contextType.clientType.prototype.getD = function() {
+  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 46, 0));
+};
+
+
+/**
+ * @param {number} value
+ * @return {!proto.bare_android_request.root.contextType.clientType} returns this
+ */
+proto.bare_android_request.root.contextType.clientType.prototype.setD = function(value) {
+  return jspb.Message.setProto3IntField(this, 46, value);
 };
 
 
@@ -594,6 +694,175 @@ proto.bare_android_request.root.prototype.getBrowseid = function() {
  */
 proto.bare_android_request.root.prototype.setBrowseid = function(value) {
   return jspb.Message.setProto3StringField(this, 2, value);
+};
+
+
+/**
+ * optional string params = 3;
+ * @return {string}
+ */
+proto.bare_android_request.root.prototype.getParams = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 3, ""));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.setParams = function(value) {
+  return jspb.Message.setProto3StringField(this, 3, value);
+};
+
+
+/**
+ * optional bytes query = 4;
+ * @return {!(string|Uint8Array)}
+ */
+proto.bare_android_request.root.prototype.getQuery = function() {
+  return /** @type {!(string|Uint8Array)} */ (jspb.Message.getFieldWithDefault(this, 4, ""));
+};
+
+
+/**
+ * optional bytes query = 4;
+ * This is a type-conversion wrapper around `getQuery()`
+ * @return {string}
+ */
+proto.bare_android_request.root.prototype.getQuery_asB64 = function() {
+  return /** @type {string} */ (jspb.Message.bytesAsB64(
+      this.getQuery()));
+};
+
+
+/**
+ * optional bytes query = 4;
+ * Note that Uint8Array is not supported on all browsers.
+ * @see http://caniuse.com/Uint8Array
+ * This is a type-conversion wrapper around `getQuery()`
+ * @return {!Uint8Array}
+ */
+proto.bare_android_request.root.prototype.getQuery_asU8 = function() {
+  return /** @type {!Uint8Array} */ (jspb.Message.bytesAsU8(
+      this.getQuery()));
+};
+
+
+/**
+ * @param {!(string|Uint8Array)} value
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.setQuery = function(value) {
+  return jspb.Message.setProto3BytesField(this, 4, value);
+};
+
+
+/**
+ * optional string continuation = 7;
+ * @return {string}
+ */
+proto.bare_android_request.root.prototype.getContinuation = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 7, ""));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.setContinuation = function(value) {
+  return jspb.Message.setProto3StringField(this, 7, value);
+};
+
+
+/**
+ * optional string creatorQuery = 11;
+ * @return {string}
+ */
+proto.bare_android_request.root.prototype.getCreatorquery = function() {
+  return /** @type {string} */ (jspb.Message.getFieldWithDefault(this, 11, ""));
+};
+
+
+/**
+ * @param {string} value
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.setCreatorquery = function(value) {
+  return jspb.Message.setProto3StringField(this, 11, value);
+};
+
+
+/**
+ * optional int32 navigationType = 15;
+ * @return {number}
+ */
+proto.bare_android_request.root.prototype.getNavigationtype = function() {
+  return /** @type {number} */ (jspb.Message.getFieldWithDefault(this, 15, 0));
+};
+
+
+/**
+ * @param {number} value
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.setNavigationtype = function(value) {
+  return jspb.Message.setField(this, 15, value);
+};
+
+
+/**
+ * Clears the field making it undefined.
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.clearNavigationtype = function() {
+  return jspb.Message.setField(this, 15, undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.bare_android_request.root.prototype.hasNavigationtype = function() {
+  return jspb.Message.getField(this, 15) != null;
+};
+
+
+/**
+ * optional creator_request.creatorChipConfig chipConfig = 18;
+ * @return {?proto.creator_request.creatorChipConfig}
+ */
+proto.bare_android_request.root.prototype.getChipconfig = function() {
+  return /** @type{?proto.creator_request.creatorChipConfig} */ (
+    jspb.Message.getWrapperField(this, creator_request_pb.creatorChipConfig, 18));
+};
+
+
+/**
+ * @param {?proto.creator_request.creatorChipConfig|undefined} value
+ * @return {!proto.bare_android_request.root} returns this
+*/
+proto.bare_android_request.root.prototype.setChipconfig = function(value) {
+  return jspb.Message.setWrapperField(this, 18, value);
+};
+
+
+/**
+ * Clears the message field making it undefined.
+ * @return {!proto.bare_android_request.root} returns this
+ */
+proto.bare_android_request.root.prototype.clearChipconfig = function() {
+  return this.setChipconfig(undefined);
+};
+
+
+/**
+ * Returns whether this field is set.
+ * @return {boolean}
+ */
+proto.bare_android_request.root.prototype.hasChipconfig = function() {
+  return jspb.Message.getField(this, 18) != null;
 };
 
 

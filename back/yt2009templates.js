@@ -9,7 +9,18 @@ const langs = require("./language_data/language_engine")
 const yt2009videohelpers = require("./yt2009videohelpers");
 
 module.exports = {
-    "videoComment": function(authorUrl, authorName, commentTime, content, flags, useLanguage, likes, id, replyData) {
+    "videoComment": function(
+        authorUrl, authorName, commentTime,
+        content, flags, useLanguage, likes,
+        id, replyData, additionalRenderHeader,
+        avatarData, trueCommentTime,
+        commentAttachmentUrl,
+        commentVoiceTranscript
+    ) {
+        if(!additionalRenderHeader) {
+            additionalRenderHeader = ""
+        }
+
         if(commentTime.includes("in playlist")) {
             commentTime = commentTime.split("in playlist")[0]
         }
@@ -22,6 +33,9 @@ module.exports = {
             likeColor = "red"
         }
         // check for timestamps/@s in contents
+        if(commentVoiceTranscript) {
+            content += "watch_comment_voice_reply_transcript_prefix" + commentVoiceTranscript
+        }
         content = utils.xss(content)
         content.split(" ").forEach(c => {
             if(c.includes(":")) {
@@ -32,12 +46,10 @@ module.exports = {
                 && !isNaN(parseInt(cAfter))) {
                     // timestamp!!
                     let timestamp = c.replace(/[^0-9+:]/g, "")
-                    let minutes = parseInt(timestamp.split(":")[0]) * 60
-                    let seconds = parseInt(timestamp.split(":")[1])
-                    let total = minutes + seconds
+                    let timestampSeconds = utils.time_to_seconds(timestamp)
                     content = content.replace(
                         timestamp,
-                        `<a href="#" onclick="skipAhead(${total});return false;">${timestamp}</a>`
+                        `<a href="" onclick="skipAhead(${timestampSeconds});return false;">${timestamp}</a>`
                     )
                 }
             } else if(c.startsWith("@")) {
@@ -50,6 +62,9 @@ module.exports = {
             }
         })
         content = content.split("$").join("&#36;")
+        if(flags.includes("int_cmts_filter_profanity")) {
+            content = utils.profanityFilter(content)
+        }
         let replyCode = ""
         let replyHolderCode = ""
         if(replyData && replyData.length == 2) {
@@ -61,7 +76,7 @@ module.exports = {
             } else if(useLanguage) {
                 replyString = "lang_watch_replies_plural_prefix" + count + "lang_watch_replies_plural_suffix"
             }
-            replyCode = `<a href="javascript:void(0)" onclick="loadReplies('${continuation}', this, '${id}');return false;" class="watch-replies-show-link">» ${replyString}</a>`
+            replyCode = `<a href="javascript:void(0)" onclick="loadReplies('${continuation}', this, '${id}', 'lang_watch_replies_collapse');return false;" class="watch-replies-show-link">» ${replyString}</a>`
             replyHolderCode = `<div id="yt2009-reply-holder-${id}"></div>`
         }
         let dislikeCode = `onclick="sendCmtRating('${id}', 'dislike');return false;"`
@@ -296,7 +311,7 @@ module.exports = {
             addNext = true
         }
         nextUrl = nextUrl.split("&").join("&amp;")
-        let next = `\n    <link rel='next' type='application/atom+xml' href='${nextUrl}'/>`
+        let next = `\n    <link rel='next' type='application/atom+xml' href='${nextUrl.split("'").join("&apos;")}'/>`
         return `<?xml version='1.0' encoding='UTF-8'?>
 <feed>
     <id>http://gdata.youtube.com/feeds/api/videos</id>
@@ -512,12 +527,12 @@ module.exports = {
 		<div id="watch-playlist-actions" class="yt-uix-expander-body">
 			<span class="smallText">
 				<a href="#" onclick="clearQuicklist()" title="lang_ql_clear_desc" rel="nofollow">lang_ql_clear_title</a> <span class="smallText grayText">|</span>
-				<a href="#" title="lang_ql_save_desc" onmousedown="createPlaylistFromQuicklist()" rel="nofollow">lang_ql_save_title</a>
+				<a href="#" title="lang_ql_save_desc" onclick="createPlaylistFromQuicklist()" rel="nofollow">lang_ql_save_title</a>
 			</span>
 		</div>
 	</div>
     `,
-    "videoCell": function(id, title, protocol, uploaderName, uploaderUrl, views, flags, noLang) {
+    "videoCell": function(id, title, protocol, uploaderName, uploaderUrl, views, flags, noLang, length) {
         let thumbUrl = utils.getThumbUrl(id, flags)
         let viewCount = noLang ? `lang_views_prefix${utils.countBreakup(utils.bareCount(views))}lang_views_suffix`
                       : views
@@ -576,6 +591,7 @@ module.exports = {
                             <div class="description" dir="ltr">
                                 yt2009_watchednow3_description
                             </div>
+                            ${length ? `<div class="video-time"><a id="video-run-time-${id}" href="/watch?v=${id}" rel="nofollow">${length}</a></div>` : ""}
                         </div>
                             <p class="metadata">
                                 <a href="${uploaderUrl}" class="yt-user-name " dir="ltr">
@@ -772,13 +788,13 @@ module.exports = {
             </div>
                 `
     },
-    "playnavVideo": function(video, video_index, views, upload_date, ratings, protocol, live) {
+    "playnavVideo": function(video, video_index, views, upload_date, ratings, protocol, live, time) {
         return `
         <div class="playnav-item playnav-video ${video_index == 0 ? "selected playnav-item-selected" : ""} ${live ? "playnav-live-video" : ""}" id="playnav-video-${video.id}" onclick="switchVideo(this);return false;">
             <div id="playnav-video-play-${video.id}-selector" class="selector"></div>
             <div class="content">
                 <div class="playnav-video-thumb link-as-border-color">
-                    <a class="video-thumb-90 no-quicklist" href="#"><img title="${video.title.split('"').join("&quot;")}" src="${video.thumbnail.replace("http", protocol)}" class="vimg90 yt-uix-hovercard-target" alt="${video.title.split('"').join("&quot;")}"></a>
+                    <a class="video-thumb-90 no-quicklist" href="#"><img title="${video.title.split('"').join("&quot;")}" src="${video.thumbnail.replace("http", protocol)}" class="vimg90 yt-uix-hovercard-target" alt="${video.title.split('"').join("&quot;")}">${time ? `<div class="video-time"><span>${time}</span></div>` : ""}</a>
         
                 </div>
                 <div class="playnav-video-info">
@@ -979,7 +995,7 @@ module.exports = {
     </media:group>
     <yt:playlistId>${id}</yt:playlistId>`
     },
-    "cpbVideo": function(video, index) {
+    "cpbVideo": function(video, index, additionals) {
         let videoUrl = `http://${config.ip}:${config.port}/get_video?video_id=${video.id}/mp4`
         if(config.trusted_context) {
             videoUrl += require("./yt2009trustedcontext").urlContext(
@@ -989,6 +1005,25 @@ module.exports = {
         function sd(i) {
             return i.split("<").join("").split(">").join("").split("&").join("")
         }
+        let rootLvlUrlFlags = ""
+        if(additionals && additionals.urlFlags) {
+            try {
+                rootLvlUrlFlags = "&" + additionals.urlFlags.url
+            }
+            catch(error) {}
+        }
+        let liveCode = ""
+        let qualityCode = ""
+        let length = `${video.time ? utils.time_to_seconds(video.time) : "0"}`
+        if(additionals && additionals.sabrUrl) {
+            let playbackId = additionals.sabrUrl.split("pid=")[1].split("&")[0]
+            let sabrUrl = `http://${config.ip}:${config.port}/sabr_hls_adapter/${playbackId}/${length}.m3u8`
+            liveCode = `\n<link rel="http://gdata.youtube.com/schemas/2007#live.event" href="${sabrUrl}"/>`
+            qualityCode = `<media:content url='${sabrUrl}' type='video/3gpp' medium='video' expression='full' duration='${length}' yt:format='28'/>`
+        }
+        if(additionals && additionals.sabrUrl && !additionals.sabrUsesModdedApp) {
+            length = 0;
+        }
         return `
     <entry>
         <id>${video.id}</id>
@@ -996,8 +1031,8 @@ module.exports = {
         <title>${sd(video.title)}</title>
         <link rel='alternate' type='text/html' href='http://www.youtube.com/watch?v=${video.id}&amp;feature=youtube_gdata'/>
         <link rel='http://gdata.youtube.com/schemas/2007#video.responses' type='application/atom+xml' href='http://${config.ip}:${config.port}/feeds/api/videos/${video.id}/responses?v=2'/>
-        <link rel='http://gdata.youtube.com/schemas/2007#video.related' type='application/atom+xml' href='http://${config.ip}:${config.port}/feeds/api/videos/${video.id}/related?v=2'/>
-        <link rel='related' type='application/atom+xml' href='http://${config.ip}:${config.port}/feeds/api/videos/${video.id}?v=2'/>
+        <link rel='http://gdata.youtube.com/schemas/2007#video.related' type='application/atom+xml' href='http://${config.ip}:${config.port}/feeds/api/videos/${video.id}/related?v=2${rootLvlUrlFlags}'/>${liveCode}
+        <link rel='related' type='application/atom+xml' href='http://${config.ip}:${config.port}/feeds/api/videos/${video.id}?v=2${rootLvlUrlFlags}'/>
         <link rel='self' type='application/atom+xml' href='http://gdata.youtube.com/feeds/api/playlists/0A7ED544A0D9877D/00A37F607671690E?v=2'/>
         <author>
             <name>${sd(video.uploaderName)}</name>
@@ -1014,7 +1049,7 @@ module.exports = {
             <gd:feedLink href='http://gdata.youtube.com/feeds/api/videos/${video.id}/comments?v=2' countHint='1'/>
         </gd:comments>
         <media:group>
-            <media:content url='${videoUrl}' type='video/3gpp' medium='video' expression='full' duration='999' yt:format='3'/>
+            <media:content url='${videoUrl}' type='video/3gpp' medium='video' expression='full' duration='999' yt:format='3'/>${qualityCode}
             <media:credit role='uploader' scheme='urn:youtube' yt:type='partner'>${video.uploaderName}</media:credit>
             <media:description type='plain'>${sd(video.description || "")}</media:description>
             <media:keywords>-</media:keywords>
@@ -1053,7 +1088,7 @@ module.exports = {
                     <input type="checkbox" class="checkbox" value="${video.id}" data-videoid="${video.id}" />
                 </div>
             </div>
-            <div style="float: left; width: 120px;">
+            <div style="float: left; width: 124px;">
                 <a href="/watch?v=${video.id}" class="video-thumb"><img src="${video.thumbnail}"/></a>
                 <a href="/watch?v=${video.id}" class="title" style="display: block; color: #03c; word-break: break-word;">${video.title}</a>
                 <div class="video-stats">
@@ -1083,8 +1118,13 @@ module.exports = {
     var s = document.createElement("style")
     s.innerHTML = "video {height: calc(100% - 25px) !important;}#watch-player-div {background: black !important;}"
     document.body.appendChild(s)`,
-    "embedVideoSources": function(id) {
+    "embedVideoSources": function(id, req) {
+		let usePchelper = false;
+		if(req && req.query && req.query.with_pchelper == "1") {
+			usePchelper = true;
+		}
         let mp4Path = `/get_video?video_id=${id}/mp4`
+		mp4Path += (usePchelper ? "&with_pchelper=1" : "")
         let ogvPath = `/assets/${id}.ogg`
         if(id.includes("googlevideo")) {
             mp4Path = id;
@@ -1233,7 +1273,7 @@ module.exports = {
     "gdata_feedStart": `<?xml version='1.0' encoding='UTF-8'?>
 <feed xmlns='http://www.w3.org/2005/Atom' xmlns:media='http://search.yahoo.com/mrss/' xmlns:openSearch='http://a9.com/-/spec/opensearchrss/1.0/' xmlns:gd='http://schemas.google.com/g/2005' xmlns:yt='http://gdata.youtube.com/schemas/2007'>
     <id>http://gdata.youtube.com/feeds/api/standardfeeds/us/recently_featured</id>
-    <updated>2010-12-21T18:59:58.000-08:00</updated>
+    <updated>${new Date().toISOString()}</updated>
     <category scheme='http://schemas.google.com/g/2005#kind' term='http://gdata.youtube.com/schemas/2007#video'/>
     <title type='text'> </title>
     <logo>http://www.youtube.com/img/pic_youtubelogo_123x63.gif</logo>
@@ -1255,6 +1295,14 @@ module.exports = {
                 flags = flags.join(",")
             }
             catch(error){}
+        }
+        let rootLvlUrlFlags = ""
+        if(additional && additional.urlFlags) {
+            try {
+                flags += additional.urlFlags.list.join(",")
+                rootLvlUrlFlags = "?" + additional.urlFlags.url
+            }
+            catch(error) {}
         }
         if(flags && flags.includes("realistic-view-count")
         && views >= 100000) {
@@ -1353,35 +1401,81 @@ module.exports = {
         // additional data
         let add = ""
         if(additional && additional.authorFull && !additional.omitY9) {
+            let name = utils.xss(additional.authorFull).split("&").join("&amp;").split("'").join("&apos;").split("\"").join("&quot;")
             add += "\n          <yt9full>" + utils.xss(additional.authorFull).split("&").join("&amp;") + "</yt9full>"
         }
         if(additional && additional.authorId && !additional.omitY9) {
             add += "\n          <yt9aid>" + additional.authorId + "</yt9aid>"
         }
 
+        // author role
+        let role = "uploader"
+        if(additional && additional.uploaderUnsure) {
+            role = "b"
+        }
+
+        // hls
+        let liveCode = ""
+        if(additional && additional.sabrUrl) {
+            let playbackId = additional.sabrUrl.split("pid=")[1].split("&")[0]
+            let sabrUrl = `http://${config.ip}:${config.port}/sabr_hls_adapter/${playbackId}/${length}.m3u8`
+            liveCode = `\n<link rel="http://gdata.youtube.com/schemas/2007#live.event" href="${sabrUrl}" start="0" end="1" video="w"/>`
+            if(additional.sabrOverriden) {
+                liveCode = ""
+            }
+            qualityCode = `<media:content url='${sabrUrl}' type='video/3gpp' medium='video' expression='full' duration='${length}' yt:format='28'/>`
+        }
+        if(additional && additional.sabrUrl && !additional.sabrUsesModdedApp) {
+            length = 0;
+        }
+
+        // author visible field
+        let authorFieldContent = author;
+        if(additional && additional.isV4 && additional.authorId) {
+            authorFieldContent = additional.authorId
+        }
+
+        // full authornames for mobilehelper + v4
+        if(additional && additional.isV4 && additional.authorFull) {
+            author = utils.xss(additional.authorFull).split("&").join("&amp;").split("'").join("&apos;").split("\"").join("&quot;")
+        }
+
+        title = title.split("<").join("").split(">").join("")
+                     .split("&").join("&amp;")
+        if(!additional || !additional.isPchelper) {
+            title = title.split("'").join("&apos;")
+                         .split("\"").join("&quot;")
+        }
+        if(description) {
+            description = description.split("<").join("").split(">").join("")
+                                     .split("&").join("&amp;")
+                                     .split("'").join("&apos;")
+                                     .split("\"").join("&quot;")
+        }
+
         return `
         <entry>
-            <id>http://${config.ip}:${config.port}/feeds/api/videos/${id}</id>
+            <id>http://${config.ip}:${config.port}/feeds/api/videos/${id}${additional && rootLvlUrlFlags ? rootLvlUrlFlags : ""}</id>
             <youTubeId id='${id}'>${id}</youTubeId>
             <published>${uploadDate ? new Date(uploadDate).toISOString() : ""}</published>
             <updated>${uploadDate ? new Date(uploadDate).toISOString() : ""}</updated>
             <category scheme="http://gdata.youtube.com/schemas/2007/categories.cat" label="${category}" term="${category}">${category}</category>
-            <title type='text'>${title.split("<").join("").split(">").join("").split("&").join("&amp;")}</title>
-            <content type='text'>${(description||"").split("<").join("").split(">").join("").split("&").join("&amp;")}</content>
-            <link rel="http://gdata.youtube.com/schemas/2007#video.related" href="http://${config.ip}:${config.port}/feeds/api/videos/${id}/related"/>${favCode}
+            <title type='text'>${title}</title>
+            <content type='text'>${(description||"")}</content>
+            <link rel="http://gdata.youtube.com/schemas/2007#video.related" href="http://${config.ip}:${config.port}/feeds/api/videos/${id}/related${rootLvlUrlFlags}"/>${favCode}${liveCode}
             <author>
                 <name>${author}</name>
-                <uri>http://${config.ip}:${config.port}/feeds/api/users/${author}</uri>
+                <uri>http://${config.ip}:${config.port}/feeds/api/users/${authorFieldContent}</uri>
                 <yt:userId>${((additional&&additional.authorId)||"")}</yt:userId>
             </author>
             <gd:comments>
                 <gd:feedLink href='http://${config.ip}:${config.port}/feeds/api/videos/${id}/comments' countHint='530'/>
             </gd:comments>
             <media:group>
-                <media:title>${title.split("<").join("").split(">").join("").split("&").join("&amp;")}</media:title>
+                <media:title>${title}</media:title>
                 <media:category label='${category}' scheme='http://gdata.youtube.com/schemas/2007/categories.cat'>${category}</media:category>
                 <media:content url='${videoUrl}' type='video/3gpp' medium='video' expression='full' duration='999' yt:format='3'/>${qualityCode}
-                <media:description type='plain'>${(description||"").split("<").join("").split(">").join("").split("&").join("&amp;")}</media:description>
+                <media:description type='plain'>${(description||"")}</media:description>
                 <media:keywords>${unduplicateKeywordList.join(", ")}</media:keywords>
                 <media:player url='http://www.youtube.com/watch?v=${id}'/>
                 <media:thumbnail yt:name='hqdefault' url='http://i.ytimg.com/vi/${id}/hqdefault.jpg' height='240' width='320' time='00:00:00'/>
@@ -1391,8 +1485,7 @@ module.exports = {
                 <yt:uploaded>${uploadDate ? new Date(uploadDate).toISOString() : ""}</yt:uploaded>
                 <yt:uploaderId>${(additional&&additional.authorId)||""}</yt:uploaderId>
                 <yt:videoid id='${id}'>${id}</yt:videoid>
-                <youTubeId id='${id}'>${id}</youTubeId>
-                <media:credit role='uploader' yt:display='${author}' name='${author}'>${author}</media:credit>
+                <media:credit role='${role}' yt:display='${author}' name='${author}'>${authorFieldContent}</media:credit>
             </media:group>
             <gd:rating average='5' max='5' min='1' numRaters='${Math.floor(views / 600)}' rel='http://schemas.google.com/g/2005#overall'/>
             <yt:statistics favoriteCount="${Math.floor(views / 150)}" viewCount="${views}"/>
@@ -1400,7 +1493,7 @@ module.exports = {
         </entry>`
     },
     "gdata_feedComment": function(id, authorName, comment, time) {
-        return `<entry gd:etag=' '>
+        return `<entry>
 		<id>tag:youtube.com,2008:video:b:comment:c</id>
 		<published>${new Date(time).toISOString()}</published>
 		<updated>${new Date(time).toISOString()}</updated>
@@ -1410,17 +1503,19 @@ module.exports = {
                           .split("<").join("")
                           .split(">").join("")
                           .split("&").join("")
+                          .split("\"").join("&quot;")
+                          .split("'").join("&apos;")
                           .trim()}</content>
 		<link rel='related' type='application/atom+xml' href='http://gdata.youtube.com/feeds/api/videos/${id}?v=2'/>
 		<link rel='alternate' type='text/html' href='http://www.youtube.com/watch?v=${id}'/>
-		<link rel='self' type='application/atom+xml' href='http://gdata.youtube.com/feeds/api/videos/${id}/comments/c?v=2'/>
+		<link rel='self' type='application/atom+xml' href='http://gdata.youtube.com/feeds/api/videos/${id}/comments/c?v=2&amp;z=${Math.random()}'/>
 		<author>
 			<name>${authorName}</name>
 			<uri>http://gdata.youtube.com/feeds/api/users/${authorName}</uri>
 		</author>
 	</entry>`
     },
-    "gdata_user": function(id, name, avatar, subs, videoCount, channelViews, uploadViews, flags) {
+    "gdata_user": function(id, name, avatar, subs, videoCount, channelViews, uploadViews, flags, urlFlags) {
         if(flags.includes("uncrop-avatar")
         && avatar.includes("/assets/")) {
             avatar = `http://${config.ip}:${config.port}/mobile/avatar_process?avatar=/assets/${avatar.split("assets/")[1]}`
@@ -1443,6 +1538,11 @@ module.exports = {
             videoCount = parseInt(videoCount) * 1000000
         }
 
+        let urlFlagsCode = ``
+        if(urlFlags && urlFlags.url) {
+            urlFlags += `?${urlFlags.url}`
+        }
+
         return `<?xml version='1.0' encoding='UTF-8'?>
 <entry
     xmlns='http://www.w3.org/2005/Atom'
@@ -1463,7 +1563,7 @@ module.exports = {
     </author>
     <yt:age>1</yt:age>
     <yt:description></yt:description>
-    <gd:feedLink rel='http://gdata.youtube.com/schemas/2007#user.uploads' href='http://gdata.youtube.com/feeds/api/users/${name}/uploads' countHint='${videoCount}'/>
+    <gd:feedLink rel='http://gdata.youtube.com/schemas/2007#user.uploads' href='http://gdata.youtube.com/feeds/api/users/${name}/uploads${urlFlagsCode}' countHint='${videoCount}'/>
     <yt:statistics lastWebAccess='2011-02-01T12:45:18.000-08:00' subscriberCount='${subs}' videoWatchCount='1' viewCount='${channelViews}' totalUploadViews='${uploadViews}'/>
     <media:thumbnail url='${avatar}'/>
     <yt:username>${name}</yt:username>
@@ -1641,6 +1741,10 @@ module.exports = {
             basePagingUrl = basePagingUrl.replace(urlPart, "")
         })
 
+        if(basePagingUrl.includes("&") && !basePagingUrl.includes("?")) {
+            basePagingUrl = basePagingUrl.replace("&", "?")
+        }
+
         let c = "&"
         if(!basePagingUrl.includes("?")) {
             c = "?"
@@ -1812,9 +1916,10 @@ module.exports = {
                     </div>
                     <div style="clear: both;"></div>
                     <div class="video-buttons">
-                        <a class="yt-button" id="" href="/watch?v=${v.id}"><span>Play</span></a>
+                        <a class="yt-button" id="" href="/watch?v=${v.id}${privacy == "Private" ? "&with_pchelper=1" : ""}"><span>Play</span></a>
                         <a class="yt-button" id="" href="/my_videos_edit?video_id=${v.id}"><span>Edit</span></a>
                         ${v.downloadUrl ? `<a class="yt-button" target="_blank" id="" href="https://www.youtube.com${v.downloadUrl}"><span>Download MP4</span></a>` : ""}
+						<a class="yt-button" id="" href="/my_videos_insight?video_id=${v.id}"><span>Insight</span></a>
                         <a class="yt-button" id="delete-video-button" href="javascript:void(0)" onclick="deletePrompt('${v.id}')"><span>Delete</span></a>
                         <form action="/my_videos_delete" method="POST" class="hid" id="video-delete-${v.id}">
                         <input type="hidden" name="video_ids" value="${v.id}">
@@ -1862,7 +1967,7 @@ module.exports = {
     "banner": function(url) {return `<div id="user_banner" class="profile-banner-box"><img src="${url}" onerror="document.getElementById('user_banner').style.display = 'none'" class="" width="960" height="150"></div>`},
     "watchBanner": function(link, img) {
     return `<div id="watch-channel-brand-cap">
-        <a href="${link}"><img src="${img}" onerror="document.getElementById('watch-channel-brand-cap').style.display = 'none';" width="300" height="50" border="0"></a>
+        <a href="${link}"><img src="${img}" onerror="document.getElementById('watch-channel-brand-cap').style.display = 'none';" loading="lazy" width="300" height="50" border="0"></a>
     </div>`},
     "sidebarSub": function(sub) {return `<div class="subfolder channel-subfolder" onclick="switchChannel(this)" data-url="${sub.url}"><a class="name" href="#">${sub.name.trim()}</a></div>`},
     "langPickerBase": `
@@ -1905,17 +2010,17 @@ module.exports = {
                     </a>
                 </div>`
     },
-    "historyVideo": function(video, req) {
+    "historyVideo": function(video, req, removeToken) {
         let thumbUrl = utils.getThumbUrl(video.id, req)
         return `
                 <div class="video" style="float: left; margin: 15px 0 0 0; padding: 10px 0 10px 10px; width: 150px;">
                     <div style="float: left;">
                         <div style="float: left;">
-                            <input type="checkbox" class="checkbox" value="${video.id}" />
+                            <input type="checkbox" class="checkbox" value="${video.id}"${removeToken ? ` data-remove-token="${removeToken}"` : ""} />
                         </div>
                     </div>
-                    <div style="float: left; width: 120px;">
-                        <a href="/watch?v=${video.id}" class="video-thumb"><img src="${thumbUrl}"/></a>
+                    <div style="float: left; width: 124px;">
+                        <a href="/watch?v=${video.id}" class="video-thumb"><img src="${thumbUrl}"${removeToken ? ` loading="lazy"` : ""}/></a>
                         <a href="/watch?v=${video.id}" class="title" style="display: block; color: #03c;">${video.title}</a>
                         <div class="video-stats">
                             <div class="video-stat"><span class="stat-views">lang_userpage_views_prefix${video.views}</span></div>
@@ -1924,8 +2029,8 @@ module.exports = {
                     </div>
                 </div>`;
     },
-    "historyParts": [function (pageNum){return `
-    <tbody id="videos" class="videos-page videos-page-${pageNum} ${pageNum !== 0 ? "hid" : ""}">
+    "historyParts": [function (pageNum, isFirstPage){return `
+    <tbody id="videos" class="videos-page videos-page-${pageNum} ${(pageNum !== 0 && !isFirstPage) ? "hid" : ""}">
         <tr>
             <td colspan="2">`},
             `
@@ -2811,8 +2916,6 @@ module.exports = {
         <div class="clear"></div>
     </div>`,
     "friendtivity_comment": function(video, comment_author, comment_content, flags) {
-        /*id, title, description, upload, viewcount,
-                                    authorurl, authorname, vidlength,*/
         let upload = utils.unixToRelative(new Date(video.upload).getTime())
         if(new Date(video.upload).getFullYear() <= 2010) {
             upload = utils.unixToRelative(
@@ -2824,17 +2927,19 @@ module.exports = {
             )
         }
 
-        let author = video.author_handle
+        let author = video.author_handle || video.author_name
         if(!author
         && flags.includes("remove_username_space")) {
             comment_author = comment_author.split(" ").join("")
             video = JSON.parse(JSON.stringify(video))
             video.author_name = video.author_name.split(" ").join("")
+            author = video.author_name;
         } else if(!author
         && flags.includes("username_asciify")) {
             comment_author = utils.asciify(comment_author)
             video = JSON.parse(JSON.stringify(video))
             video.author_name = utils.asciify(video.author_name)
+            author = video.author_name;
         }
 
         let viewCount = video.viewCount
@@ -2870,7 +2975,7 @@ module.exports = {
                     <div class="video-long-title">
                         <a id="video-short-title-${video.id}" href="/watch?v=${video.id}" class="yt-uix-hovercard-target" title="${video.title.split('"').join("&quot;")}" rel="nofollow">${utils.xss(video.title)}</a>
                     </div>
-                    <div class="video-description">${video.description.length > 100 ? (video.description.substring(0, 100) + "...") : video.description}</div>
+                    <div class="video-description">${video.description && video.description.length > 100 ? (video.description.substring(0, 100) + "...") : (video.description || "")}</div>
                     <div class="video-facets">
                         <span id="video-average-rating-${video.id}" class="video-rating-list ">
                             <div>
@@ -3170,6 +3275,7 @@ module.exports = {
         <media:group>
             <media:category label='-' scheme='http://gdata.youtube.com/schemas/2007/categories.cat'>-</media:category>
             <media:content url='http://${config.ip}:${config.port}/assets/site-assets/black.mp4' type='video/3gpp' medium='video' expression='full' duration='25' yt:format='3'/>
+            <media:content url='http://${config.ip}:${config.port}/sus' type='video/3gpp' medium='video' expression='full' duration='25' yt:format='28'/>
             <media:description type='plain'>${msg}</media:description>
             <media:keywords>-</media:keywords>
             <media:player url='http://www.youtube.com/watch?v=12345678901'/>
@@ -3610,7 +3716,20 @@ term='channel'/>
                 }
             })
         }
-        return `<tr id="feed_item_${index}" valign="top">
+        let pollAnswersHTML = ""
+        if(p.poll) {
+            p.poll.forEach(o => {
+                pollAnswersHTML += `<div class="poll-option"><span>${utils.xss(o.text)}</span><div class="option-fill"><span class="generic-vote-button">lang_channel_poll_vote_option</span></div></div>`
+            })
+            pollAnswersHTML += `<script>setTimeout(function(){callPchelperPolls();},100);</script>`
+        }
+        let quizAnswersHTML = ""
+        if(p.quizChoices) {
+            p.quizChoices.forEach(o => {
+                quizAnswersHTML += `<div class="quiz-option" onclick="markQuizAnswer(this,'${o.isCorrect ? "lang_channel_quiz_vote_correct" : "lang_channel_quiz_vote_incorrect"}');"><span>${utils.xss(o.text)}</span><div class="option-fill"><span class="generic-vote-button">lang_channel_quiz_vote_option</span></div></div>`
+            })
+        }
+        return `<tr id="feed_item_${index}"${p.postId ? ` class="community-post-${p.postId}"` : ""} valign="top">
 			<td class="feed_icon"><img src="/assets/site-assets/pixel-vfl73.gif" class="icon-BUL"></td>
 			<td>
 				<div class="feed_title">
@@ -3618,13 +3737,12 @@ term='channel'/>
                     <span class="feed-content">${p.text}</span>
 					<span class="timestamp">(${p.time})</span>
 				</div>
-				<div class="centerpiece">
-                    ${imagesHTML}
-                    ${p.embedVideoId && p.embedVideoTitle ? 
+				<div class="centerpiece"${p.poll ? ` id="poll-${p.postId}"` : ""}>
+                    ${imagesHTML}${p.embedVideoId && p.embedVideoTitle ? 
                     `<div style="float:left; margin-right: 8px;"><a href="/watch?v=${p.embedVideoId}" rel="nofollow"><img style="width: 60px; height: 45px; border: 1px solid;" src="${utils.getThumbUrl(p.embedVideoId, req)}" class="link-as-border-color"></a></div>
 					<div>
 						<a href="/watch?v=${p.embedVideoId}" rel="nofollow">${p.embedVideoTitle}</a>
-					</div>` : ""}
+					</div>` : ""}${p.poll ? `<span><b>lang_channel_poll_vote_intro</b></span>${pollAnswersHTML}` : ""}${p.quizChoices ? `<span><b>lang_channel_quiz_vote_intro</b></span>${quizAnswersHTML}` : ""}
 				</div>
 			</td>
 			<td class="feed_delete">&nbsp;</td>
@@ -3684,12 +3802,12 @@ term='channel'/>
         $(".video_controls .hq").addEventListener("click", function() {
             if(!sabrHd) {
                 sabrHd = true;
-                sabrQualityChanged()
+                sabrQualityChanged("HQBTN")
                 $("video").innerHTML = "";
                 $(".video_controls .hq").className = "hq ${use720p ? "hd" : ""} enabled"
             } else {
                 sabrHd = false;
-                sabrQualityChanged()
+                sabrQualityChanged("HQBTN")
                 $("video").innerHTML = "";
                 $(".video_controls .hq").className = "hq ${use720p ? "hd" : ""}"
             }
@@ -3837,14 +3955,32 @@ term='channel'/>
         return code;
     },
 
-    "commentReply": function(c) {
+    "commentReply": function(c, flags, flash) {
         let sanitizedContent = utils.xss(c.content).split("$").join("&#36;")
-        if(sanitizedContent.length == 0) return "";
+        if(sanitizedContent.length == 0
+        && !c.attachmentUrl
+        && !c.voiceReplyTranscript) return "";
+        let attachmentCode = ""
+        if(c.voiceReplyTranscript) {
+            sanitizedContent += utils.xss(c.voiceReplyTranscript)
+        }
+        if(c.attachmentUrl
+        && flags.includes("comments_attachments_enable")) {
+            let url = utils.saveAvatar(c.attachmentUrl)
+            if(flash) {
+                url = "/fmodecomunitab?i="
+                    + yt2009_utils.fmodeComunitab.assign(url)
+                return;
+            } else {
+                url = "/avatar_wait?av=" + url
+            }
+            attachmentCode = `<br><img src="${url}" class="watch-comment-attachment"/>`
+        }
         return `<div id="${c.commentId}" class="watch-comment-entry">
 	<div class="watch-comment-entry-reply">
 		<div class="watch-comment-head">
 			<div class="watch-comment-info">
-				<a class="watch-comment-auth" href="/channel/${c.authorId}" rel="nofollow">${utils.xss(c.authorName)}</a>
+				<a class="watch-comment-auth" href="${c.authorId ? `/channel/${c.authorId}` : `/user`}" rel="nofollow">${utils.xss(c.authorName)}</a>
 				<span class="watch-comment-time"> (${c.time}) </span>
 				<a id="show_link_${c.commentId}" class="watch-comment-head-link" onclick="displayHideCommentLink('${c.commentId}')">Show</a>
 				<a id="hide_link_${c.commentId}" class="watch-comment-head-link" onclick="displayShowCommentLink('${c.commentId}')">Hide</a>
@@ -3856,7 +3992,7 @@ term='channel'/>
 		</div>
 		<div id="comment_body_${c.commentId}">
 			<div class="watch-comment-body">
-				<div>${sanitizedContent}</div>
+				<div>${sanitizedContent}${attachmentCode}</div>
 			</div>
 			<div id="div_comment_form_id_${c.commentId}"></div>
 		</div>
@@ -3885,13 +4021,19 @@ term='channel'/>
     cdr.setRequestHeader("source", location.href)
     cdr.send(null)
     cdr.onreadystatechange = function(e) {
-        if(cdr.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
-            document.getElementById("ratingMessage").className = ""
+        if(cdr.readyState == 4 || this.readyState == 4 || (e && e.readyState && e.readyState == 4)) {
+            var message = document.getElementById("ratingMessage")
+            message.innerHTML = message.innerHTML.replace(
+                "0", cdr.getResponseHeader("x-yt2009-rate-count")
+            )
+            window.ratingText = message.innerHTML
+            message.className = ""
             var rating = cdr.responseText;
             var btn = document.getElementById("ratingStars")
                               .getElementsByTagName("button")[0];
             btn.className = "yt2009-stars master-sprite ratingL ratingL-" + rating;
             btn.setAttribute("title", rating)
+            window.videoRating = rating;
         }
     }
     `,
@@ -3922,5 +4064,547 @@ video_id=${req.query.video_id}`.split("\n").join("&"))
     
     "disabledCommentsNotice": `<div id="watch-comment-post">
         <b>lang_watch_comments_disabled_notice</b>
+    </div>`,
+
+    "liveVideosChip": "8gZYGlZyVBImCiQ2OWUwZWMwNy0wMDAwLTI1YzctOWEyYS1mNDAzMDQ1ZGIzNDAoDEIoCiQ2OWUwZWMwNy0wMDAwLTI1YzctOWEyYS1mNDAzMDQ1ZGIzNDAYDA%3D%3D",
+
+    "web_playlists_loadmore_btn": function(token) {
+        return `<div id="continuation-load-container"><a class="yt-button yt-button-primary" href="javascript:void(0)" onclick="loadmore_pl('${token}');"><span>lang_vl_loadmore</span></a></div>`
+    },
+
+    "pollChoiceRender": function(choices, req) {
+        let html = ""
+        if(!choices.forEach) return "";
+        choices.forEach(c => {
+            let voteCountIndifferent = `${utils.xss(c.text)}`
+            let voteCountUnpickedText = `${utils.xss(c.text)} - ${utils.countBreakup(c.unselectedStateData.voteCount)}lang_channel_poll_vote_count_suffix`
+            let voteCountPickedText = `${utils.xss(c.text)} - ${utils.countBreakup(c.selectedStateData.voteCount)}lang_channel_poll_vote_count_suffix lang_channel_poll_vote_already_picked`
+            let voteCountText = (c.picked !== null && c.picked !== undefined) ? (c.picked ? voteCountPickedText : voteCountUnpickedText) : voteCountIndifferent
+            let innerContent = `<span class="generic-vote-button">lang_channel_poll_vote_option</span>`
+            if(c.picked !== null && c.picked !== undefined) {
+                let stateData = c.picked ? c.selectedStateData : c.unselectedStateData;
+                let votePercentage = utils.bareCount(stateData.votePercentage)
+                innerContent = `<span class="option-fill-indicator" style="width: ${votePercentage}%"></span>`
+            }
+            let embeddedJs = [
+                `pickPollOption('${c.selectedPollAction}')`
+            ].join("")
+            html += `<div class="poll-option"><span>${voteCountText}</span><div class="option-fill option-state-${c.picked ? "" : "un"}picked" onclick="${embeddedJs}">${innerContent}</div></div>`
+        })
+        return langs.apply_lang_to_code(html, req);
+    },
+
+    "pollChoiceTranslations": function(req) {
+        return {
+            "vote_suffix": langs.apply_lang_to_code("lang_channel_poll_vote_count_suffix", req),
+            "vote_voted": langs.apply_lang_to_code("lang_channel_poll_vote_already_picked", req)
+        }
+    },
+	
+	"privateVideoIndicator": `<div id="watch-private-box">lang_watch_private_video_infobox</div>`,
+
+    "ownedVideoBox": function(id) {
+        return `<div id="watch-owned-video-panel">
+        <div id="watch-owned-video-panel-inner">
+            <span class="bold">lang_watch_video_owner_options</span>
+            <div id="video-owned-video-panel-buttons">
+                <a class="yt-button" href="/my_videos_edit?video_id=${id}"><span>lang_watch_video_owner_edit</span></a>
+                <a class="yt-button" href="/my_videos_insight?video_id=${id}"><span>lang_watch_video_owner_insight</span></a>
+            </div>
+        </div>
     </div>`
+    },
+
+    "insightSummary": function(chartUrl, topContentHTML, genderChart, viewerChart, mapUrl) {
+        return `<tr>
+<td class="panel">
+<h3 class="dialog-title"><a href="javascript:void(0)">lang_insight_title_views</a></h3>
+<span>lang_insight_subtitle_views</span><br>
+<img src="${chartUrl.join("")}"/>
+</td>
+<td class="panel">
+<h3 class="dialog-title"><a href="javascript:void(0)">lang_insight_title_myvideos</a></h3>
+<table>
+<tr class="heading top-videos-heading">
+<td class="video-entry">lang_insight_table_header_video</td>
+<td class="video-views-entry">lang_insight_table_header_views</td>
+</tr>
+${topContentHTML}
+</table>
+</td>
+</tr>
+<tr>
+<td class="panel">
+<h3 class="dialog-title"><a href="javascript:void(0)">lang_insight_title_demographics</a></h3>
+<span>lang_insight_subtitle_demographics</span><br>
+<img src="${genderChart}" style="display:block;" onerror="this.style.display = 'none';"/>
+<img src="${viewerChart}" style="display:block;" onerror="this.style.display = 'none';"/>
+</td>
+<td class="panel">
+<h3 class="dialog-title">lang_insight_title_popularity</h3>
+<span>lang_insight_subtitle_popularity</span><br>
+<img src="${mapUrl}" style="width:355px;border: 2px black solid;"/>
+</td>
+</tr>`
+    },
+
+    "insightVideoHotspots": function(retentionChartUrl, videoEmbed) {
+        return `<p id="hot-spots-introduction" class="grayText">lang_insight_hotspots_introduction</p><tr>
+<td class="panel">
+<div id="audience-retention">
+<img src="${retentionChartUrl}" draggable="false"/>
+</div>
+</td>
+<td class="panel">${videoEmbed}</td>
+</tr>`
+    },
+
+    "insightVideoCommunity": function(dayCount, viewDurationChart, d, viewDurationChartFull, videoDeviceType) {
+        return `<tr>
+<td class="panel">
+<span>lang_insight_subtitle_watchtime</span><br>
+<div class="active-chart-container" id="active-chart-views-lifetime">
+<div class="active-chart" data-total-zoom-time="${dayCount}">
+<div class="heading smallText">
+<span>lang_insight_activechart_zoom</span>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',1)">lang_insight_activechart_1</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',5)">lang_insight_activechart_2</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',31)">lang_insight_activechart_3</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',93)">lang_insight_activechart_4</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',186)">lang_insight_activechart_5</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',365)">lang_insight_activechart_6</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime')">lang_insight_activechart_7</a>
+</div>
+<img src="${viewDurationChart}" id="active-chart-img" data-user-token="${d.userToken}"/>
+<span class="indicator-bar"></span>
+</div>
+<div class="active-chart-preview-part">
+<span class="part window part1"></span>
+<span class="layer layer-bottom" style="background-image:url('${viewDurationChartFull.active}')"></span>
+<span class="layer layer-overlay-top-left" style="background-image:url('${viewDurationChartFull.inactive}');"></span>
+<span class="part window part2"></span>
+</div>
+</div>
+</td>
+<td class="panel">
+<table>
+<tbody>
+<tr class="heading top-videos-heading black-text">
+<td class="video-entry bold"><h3>lang_insight_table_header_devices</h3></td>
+<td class="video-views-entry bold"><h3>lang_insight_table_header_usage</h3></td>
+</tr>
+${videoDeviceType}
+</tbody>
+</table>
+</td>
+</tr>`
+    },
+
+    "insightVideoDiscovery": function(videoSourcesHTML) {
+        return `<tr>
+<td class="panel wide-videos-panel" colspan="2">
+<h3 class="dialog-title">lang_insight_title_topvids</h3>
+<table>
+<tr class="heading top-videos-heading">
+<td class="video-entry">lang_insight_table_header_source</td>
+<td class="video-views-entry">lang_insight_table_header_alt_views</td>
+</tr>
+${videoSourcesHTML}
+</tr>`
+    },
+
+    "insightVideoViews": function(dayCount, videoViewChart, d, videoViewChartFull, mapUrl) {
+        return `<tr>
+<td class="panel">
+<span>lang_insight_subtitle_times</span><br>
+<div class="active-chart-container" id="active-chart-views-lifetime">
+<div class="active-chart" data-total-zoom-time="${dayCount}">
+<div class="heading smallText">
+<span>lang_insight_activechart_zoom</span>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',1)">lang_insight_activechart_1</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',5)">lang_insight_activechart_2</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',31)">lang_insight_activechart_3</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',93)">lang_insight_activechart_4</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',186)">lang_insight_activechart_5</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',365)">lang_insight_activechart_6</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime')">lang_insight_activechart_7</a>
+</div>
+<img src="${videoViewChart}" id="active-chart-img" data-user-token="${d.userToken}"/>
+<span class="indicator-bar"></span>
+</div>
+<div class="active-chart-preview-part">
+<span class="part window part1"></span>
+<span class="layer layer-bottom" style="background-image:url('${videoViewChartFull.active}')"></span>
+<span class="layer layer-overlay-top-left" style="background-image:url('${videoViewChartFull.inactive}');"></span>
+<span class="part window part2"></span>
+</div>
+</div>
+</td>
+<td class="panel">
+<img src="${mapUrl}" style="width:355px;border: 2px black solid;margin-top: 15px;"/>
+</td>
+</tr>`
+    },
+
+    "insightSearch": function(creatorVideosQueryHTML) {
+        return `</tbody></table><table id="table" class="search-table">
+<thead>
+<tr id="headings">
+<td id="heading-check" class="first-heading"></td>
+<td id="heading-title" class="heading"><div>lang_insight_search_vtitle</div></td>
+<td id="heading-views" class="heading"><div>lang_insight_search_vviews</div></td>
+</tr>
+</thead>
+<tbody>${creatorVideosQueryHTML}</tbody>
+</table>`
+    },
+
+    "insightCommunityEngagement": function(commentDayCount, commentedChartUrl, d, commentedFullChartUrl, topCommentContentHTML) {
+        return `<tr>
+<td class="panel">
+<span>lang_insight_subtitle_engagements</span><br>
+<div class="active-chart-container" id="active-chart-views-lifetime">
+<div class="active-chart" data-total-zoom-time="${commentDayCount}" data-is-comment-chart="1">
+<div class="heading smallText">
+<span>lang_insight_activechart_zoom</span>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',1)">lang_insight_activechart_1</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',5)">lang_insight_activechart_2</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',31)">lang_insight_activechart_3</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',93)">lang_insight_activechart_4</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',186)">lang_insight_activechart_5</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',365)">lang_insight_activechart_6</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime')">lang_insight_activechart_7</a>
+</div>
+<img src="${commentedChartUrl}" id="active-chart-img" data-user-token="${d.userToken}"/>
+<span class="indicator-bar"></span>
+</div>
+<div class="active-chart-preview-part">
+<span class="part window part1"></span>
+<span class="layer layer-bottom" style="background-image:url('${commentedFullChartUrl.active}')"></span>
+<span class="layer layer-overlay-top-left" style="background-image:url('${commentedFullChartUrl.inactive}');"></span>
+<span class="part window part2"></span>
+</div>
+</div>
+</td>
+<td class="panel community-engaging">
+<table>
+<tr class="heading top-videos-heading black-text">
+<td class="video-entry bold"><h3>lang_insight_table_header_engvideos</h3></td>
+<td class="video-views-entry bold"><h3>lang_insight_table_header_engpercent</h3></td>
+</tr>
+${topCommentContentHTML}
+</table>
+</td>
+</tr>`
+    },
+
+    "insightDemographics": function(largeAgeChart, largeGenderChart) {
+        return `<tr>
+<td class="panel">
+<h3 class="dialog-title">lang_insight_title_agerange</h3>
+<img src="${largeAgeChart}"/>
+</td>
+<td class="panel">
+<h3 class="dialog-title">lang_insight_title_genderrange</h3>
+<img src="${largeGenderChart}"/>
+</td>
+</tr>`
+    },
+
+    "insightViews": function(dayCount, viewsTabChartUrls, d, mapUrl, topContentHTML) {
+        return `<tr>
+<td class="panel">
+<span>lang_insight_subtitle_views</span><br>
+<div class="active-chart-container" id="active-chart-views-lifetime">
+<div class="active-chart" data-total-zoom-time="${dayCount}">
+<div class="heading smallText">
+<span>lang_insight_activechart_zoom</span>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',1)">lang_insight_activechart_1</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',5)">lang_insight_activechart_2</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',31)">lang_insight_activechart_3</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',93)">lang_insight_activechart_4</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',186)">lang_insight_activechart_5</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime',365)">lang_insight_activechart_6</a>
+<a href="javascript:activeChartZoom('active-chart-views-lifetime')">lang_insight_activechart_7</a>
+</div>
+<img src="${viewsTabChartUrls.highQualityUrls[0]}" id="active-chart-img" data-user-token="${d.userToken}"/>
+<span class="indicator-bar"></span>
+</div>
+<div class="active-chart-preview-part">
+<span class="part window part1"></span>
+<span class="layer layer-bottom" style="background-image:url('${viewsTabChartUrls.bottomPreview}')"></span>
+<span class="layer layer-overlay-top-left" style="background-image:url('${viewsTabChartUrls.bottomPreviewInactivePart}');"></span>
+<span class="part window part2"></span>
+</div>
+</div>
+</td>
+<td class="panel">
+<img src="${mapUrl}" style="width:355px;border:1px black solid;margin-top:15px;"/>
+</td>
+</tr>
+<tr>
+<td class="panel wide-videos-panel" colspan="2">
+<h3 class="dialog-title">lang_insight_title_topvids</h3>
+<table>
+<tr class="heading top-videos-heading">
+<td class="video-entry">lang_insight_table_header_video</td>
+<td class="video-views-entry">lang_insight_table_header_views</td>
+</tr>
+${topContentHTML}
+</table>
+</td>
+</tr>`
+    },
+
+    "insightPervideoHeadings": function(thumbnail, title, publishDate, viewCount) {
+        return `</tbody></table>
+----VIDEO-FOLDER----
+<div class="folder selected extended">
+<table>
+<tbody>
+<tr>
+<td class="vtop">
+<div class="part-holder part-thumb">
+<div class="video-thumb-micro">
+<img src="${thumbnail}" draggable="false"/>
+</div>
+</div>
+</td>
+<td>
+<div class="part-holder part-name">
+<a class="name" href="javascript:void(0)">${title}</a>
+</div>
+</td>
+</tbody>
+</table>
+</div>
+<div class="subfolder selected" onclick="switchSubfolder('VVIEWS', this)">
+<a class="name" href="javascript:void(0)">lang_insight_subfolder_views</a>
+</div>
+<div class="subfolder" onclick="switchSubfolder('VDISCOVERY', this)">
+<a class="name" href="javascript:void(0)">lang_insight_subfolder_discovery</a>
+</div>
+<div class="subfolder" onclick="switchSubfolder('VDEMOGRAPHICS', this)">
+<a class="name" href="javascript:void(0)">lang_insight_subfolder_demographics</a>
+</div>
+<div class="subfolder" onclick="switchSubfolder('VCOMMUNITY', this)">
+<a class="name" href="javascript:void(0)">lang_insight_subfolder_community</a>
+</div>
+<div class="subfolder" onclick="switchSubfolder('VHOTSPOTS', this)">
+<a class="name" href="javascript:void(0)">lang_insight_subfolder_hotspots</a>
+</div>
+----VIDEO-FOLDER-END----
+----VIDEO-CARD----
+<div class="floatL">
+<div class="video-thumb-small">
+<img src="${thumbnail}" draggable="false"/>
+</div>
+</div>
+<div class="video-card-info">
+<h3>${title}</h3>
+<div class="info-line">
+<span class="grayText">lang_insight_videocard_published</span>
+<span>${publishDate}</span>
+</div>
+<div class="info-line">
+<span class="grayText">lang_insight_videocard_viewcount</span>
+<span>${viewCount || "-"}</span>
+</div>
+</div>
+----VIDEO-CARD-END----`
+    },
+
+    "insightSearchVideo": function(i, id, thumbnail, title, publishDate, views) {
+        return `
+<tr class="video ${(i % 2 == 0) ? "even" : "odd"}">
+<td></td>
+<td class="video-data">
+<div class="video-thumb-micro">
+<a href="/my_videos_insight?video_id=${id}">
+<img src="${thumbnail}" draggable="false"/>
+</a>
+</div>
+<a href="/my_videos_insight?video_id=${id}" class="video-title">${title}</a>
+<span class="publish-date"> - ${publishDate}</span>
+</td>
+<td>${views}</td>
+</tr>`
+    },
+
+    "insightTableVideo": function(i, id, title, percent, imgUrl) {
+        return `
+    <tr class="top-video-entry ${i % 2 !== 0 ? "odd" : "even"}">
+    <td title="${title.split("\"").join("&quot;")}"><a href="${id ? `/my_videos_insight?video_id=${id}` : "#"}">${title}</a></td>
+    <td><span class="number">${percent}</span><img src="${imgUrl}"/></td>
+    </tr>`
+    },
+
+    "miniPlHeader": function(name) {
+        return `<a style="text-decoration:none;margin-bottom:4px;display:block;margin-top:-10px" class="title title-text-color"><span id="playnav-playlist-playlists-all-title" class="title">${utils.xss(name)}</span></a>`
+    },
+
+    "homepage_mostpopular_hype_holder": function(hypeTabs) {
+        let contents = ``
+        for(let t in hypeTabs) {
+            let internalName = t;
+            t = hypeTabs[t]
+            if(t && t.siteName) {
+                contents += `
+                <div class="feeditem-compressed">
+                    <div class="feeditem-compressed-category-title">
+                        <div>
+                            <a class="hLink" href="/videos?c=${t.number}">${t.siteName}</a>
+                        </div>
+                    </div>
+                    <div class="TOP-data compressed-form-content yt-uix-hovercard" id="yt2009-hype-category-video-${internalName}">
+                        <div class="clear">
+                            <div class="feedmodule-thumbnail">
+                                <div class="v120WideEntry">
+                                    <div class="v120WrapperOuter">
+                                        <div class="v120WrapperInner"><a class="video-thumb-link" href="#" rel="nofollow"><img  src="/assets/site-assets/pixel-vfl73.gif" class="vimg120 yt-uix-hovercard-target"></a>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="feedmodule-singleform-info">
+                                <div class="video-title"><a href="#" class="yt-uix-hovercard-target"></a></div>
+                                <div> </div>
+                                <div><nobr><a href="#"> </a></nobr></div>
+                                <div class="feedmodule-singleform-info-ratings"><span><button class="master-sprite ratingVS ratingVS-5.0" title="5.0"></button></span></div>
+                            </div>
+                            <div class="spacer">&nbsp;</div>
+                        </div>
+                    </div>
+
+                    <div class="spacer">&nbsp;</div>
+                </div>`
+            }
+        }
+        return `
+        <div id="feedmodule-TOP" class="feedmodule-anchor">
+            <div class="feedmodule-modheader" id="TOP-titlebar">
+
+                <div id="feed_top_videos">
+                    <div class="fm2-title-border-box-gray yt-rounded">
+                        <div class="fm2-title">
+                            <img class="img_feed_top_videos master-sprite fm2-icon" src="/assets/site-assets/pixel-vfl73.gif" />
+                            <span class="fm2-titleText" id="feed_top_videos-titleText">lang_hp_pop</span>
+                        </div>
+
+                        <div class="feedmodule-preamble">
+                            <a href="/videos?s=pop">lang_hp_viewall</a>
+                        </div>
+                        <div class="feedmodule-updown">
+                            <span id="mup-TOP" class="up-button" onclick="moveUp('pop')">
+                            <img class="master-sprite img-php-up-arrow" src="/assets/site-assets/pixel-vfl73.gif" /></span>
+                            <span id="mdown-TOP" class="down-button" onclick="moveDown('pop')">
+                            <img class="master-sprite img-php-down-arrow" src="/assets/site-assets/pixel-vfl73.gif" /></span>
+                            <span id="mclose-TOP" onclick="removeModule('pop')">
+                            <img class="master-sprite img-php-close-button" src="/assets/site-assets/pixel-vfl73.gif" /></span>
+                        </div>
+
+                    </div>
+                </div>
+            </div>
+
+            <div class="clear feedmodule-border-gray yt-rounded" id="feed_top_videos-content">
+                <div id="TOP-data" class="feedmodule-data">
+
+                    <div class="feedmodule-body compressed-view">
+                        ${contents}
+                        <div class="spacer">&nbsp;</div>
+                    </div>
+                </div>
+            </div>
+            <div class="clear"></div>
+        </div>`
+    },
+
+    "hype_result_homepage_catvid": function(v, req) {
+        let thumb = utils.getThumbUrl(v.id, req)
+        return `<div class="clear">
+                <div class="feedmodule-thumbnail">
+                    <div class="v120WideEntry">
+                        <div class="v120WrapperOuter">
+                            <div class="v120WrapperInner"><a class="video-thumb-link" href="/watch?v=${v.id}" rel="nofollow"><img src="${thumb}" title="${utils.xss(v.title).split("\"").join("&quot;")}" class="vimg120 yt-uix-hovercard-target"></a>
+                                <div class="video-time"><a href="/watch?v=${v.id}" rel="nofollow">${v.time}</a></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="feedmodule-singleform-info">
+                    <div class="video-title"><a href="/watch?v=${v.id}" class="yt-uix-hovercard-target" title="${utils.xss(v.title).split("\"").join("&quot;")}">${utils.xss(v.title)}</a></div>
+                    <div>lang_views_prefix${utils.countBreakup(v.views)}lang_views_suffix</div>
+                    <div><nobr><a href="${v.uploaderUrl}">${utils.xss(v.uploaderName)}</a></nobr></div>
+                    <div class="feedmodule-singleform-info-ratings"><span><button class="master-sprite ratingVS ratingVS-5.0" title="5.0"></button></span></div>
+                </div>
+                <div class="spacer">&nbsp;</div>
+            </div>
+        </div>
+
+        <div class="spacer">&nbsp;</div>`
+    },
+
+    "watch_tab_transcript_btn": `<div id="watch-tab-transcript" class="watch-tab" style="display: none;">
+    <a id="watch-action-transcript-link" class="watch-action-link" href="javascript:switchWatchTab('transcript')"><button id="watch-action-transcript" class="custom-tabs-sprite-button" title="lang_watch_tab_transcript"></button>
+
+    <span class="watch-action-text">lang_watch_tab_transcript</span></a>
+    <button class="master-sprite watch-tab-arrow"></button>
+    </div>`,
+
+    "apiV1_token": `<?xml version="1.0" encoding="utf-8"?>
+<ut_response status="ok">
+<t>amogus</t>
+</ut_response>`,
+
+    "bareFeedImage": function(url) {
+        return `<div style="float:left; margin-right: 8px;"><img class="feed-image" src="${url}"/></div>`
+    },
+
+    "backupBasicChip": "EgZ2aWRlb3PyBgQKAjoA",
+
+    "playerHDdashback": function(use720p, autoHQ, videoLengthMinutes) {
+        let seekbarRemoveWidth = 245
+        if(videoLengthMinutes && videoLengthMinutes >= 60) {
+            seekbarRemoveWidth = 277
+        } else if(videoLengthMinutes && videoLengthMinutes >= 10) {
+            seekbarRemoveWidth = 255
+        }
+        return `
+        //exp_hq
+        seekbarRemoveWidth = ${seekbarRemoveWidth};
+        adjustSeekbarWidth();
+        var hqPlaying = false;
+        $(".video_controls .hq").addEventListener("click", function() {
+            video_pause();
+            window.dashTime = video.currentTime;
+
+            if(!hqPlaying) {
+                hqPlaying = true;
+                var length = seconds_to_time(Math.floor(video.duration || 0))
+                setTimeout(function() {
+                    $(".video_controls .timer").innerHTML = "0:00 / " + length;
+                    showLoadingSprite();
+                }, 500)
+                $(".video_controls .hq").className = "hq ${use720p ? "hd" : ""} enabled"
+                initAsDash()
+            } else {
+                hqPlaying = false;
+                $(".video_controls .hq").className = "hq ${use720p ? "hd" : ""}"
+                initAsDash()
+            }
+        }, false)${autoHQ ? `
+        
+        hqPlaying = true;
+        showLoadingSprite();` : ""}`
+    },
+
+    "gdataNext": function(url) {
+        return `\n    <link rel='next' type='application/atom+xml' href='${url.split("'").join("&apos;").split("&").join("&amp;")}'/>`
+    },
+
+    "turbochargeJSIncludes": `
+    <script src="/assets/site-assets/turbocharge-preloads.js" defer></script>
+    `,
+
 }

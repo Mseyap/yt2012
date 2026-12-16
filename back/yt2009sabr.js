@@ -1,20 +1,24 @@
 // SABR lib for yt2009
 const fetch = require("node-fetch")
-const playerResponsePb = require("./proto/android_player_pb")
 const sabrResponsePb = require("./proto/sabr_response_pb")
 const yt2009utils = require("./yt2009utils")
 const yt2009signin = require("./yt2009androidsignin")
 const yt2009constants = require("./yt2009constants.json")
 const yt2009exports = require("./yt2009exports")
+const yt2009mobilehelper = require("./yt2009mobilehelper")
 const config = require("./config.json")
+const DEV_SABR_DOWNLOAD_DEBUG = config.dev_sabr_download_debug
 const child_process = require("child_process")
+const fs = require("fs")
 const audioItags = [139, 140]
 
 let players = {}
 let playbackSessions = {}
+let downloadProgresses = []
+let ongoingFetchPfids = {}
 
 module.exports = {
-    "initPlaybackSession": function(id, videoQualities) {
+    "initPlaybackSession": function(id, videoQualities, extraProperties) {
         let rid = ""
         let chars = "qwertyuiopasdfghjklzxcvbnm1234567890_-".split("")
         while(rid.length !== 16) {
@@ -32,16 +36,17 @@ module.exports = {
             "qualities": videoQualities
         }
 
-        return `/sabr_playback?pid=${rid}`;
-        /*
-        if(players[id] && Date.now() <= players[id].expire) {
+        if(extraProperties) {
+            for(let p in extraProperties) {
+                playbackSessions[rid][p] = extraProperties[p]
+            }
+        }
 
-        }*/
+        return `/sabr_playback?pid=${rid}`;
     },
 
     "handlePlayer": function(playbackSession, offset, req, callback) {
-        if(!playbackSessions[playbackSession]
-        || yt2009utils.isUnsupportedNode()) {
+        if(!playbackSessions[playbackSession]) {
             callback(false)
             return;
         }
@@ -49,6 +54,7 @@ module.exports = {
         let p = playbackSessions[playbackSession]
         let createProto = this.createProto
         let parseResponse = this.parseResponse
+        let selfRef = this.handlePlayer;
 		
 		let customItag = false;
 		if(req.query.user_video_itag
@@ -93,26 +99,23 @@ module.exports = {
                 console.log(error)
             }
 
-            /*let applicableItags = {
-                "1080p": [304, 137],
-                "720p": [299, 136],
-                "480p": [135],
-                "audio": [140, 139],
-                "lq": [134, 133, 160]
-            }*/
-
             let vItags = [134, 133]
             //let vq = "lq"
             if(req.query.hd
-            && (p.qualities.includes("720p")
-            || p.qualities.includes("1080p"))) {
+            && ((p.qualities.includes("720p")
+            || p.qualities.includes("1080p"))
+            || (p.useHfr
+            && (p.qualities.filter(s => {
+                return (s && s.includes("720p"))
+            })[0])))) {
                 // hd
-                if(req.headers
+                if((req.headers
                 && req.headers.cookie
-                && req.headers.cookie.includes("hd_1080")) {
-                    vItags = [304, 137, 136, 135, 134, 133]
+                && req.headers.cookie.includes("hd_1080"))
+                || p.knownSabrd) {
+                    vItags = [304, 299, 298, 216, 137, 136, 135, 134, 133]
                 } else {
-                    vItags = [299, 136, 135, 134, 133]
+                    vItags = [299, 298, 214, 136, 135, 134, 133]
                 }
             } else if(req.query.hd
             && (p.qualities.includes("480p"))) {
@@ -168,9 +171,12 @@ module.exports = {
                 return s.formatid == usedItag
             })
             let xtagList = []
+            let addedXtagLangs = []
             at.forEach(z => {
-                if(z.xtags && z.audioTrack && z.audioTrack.label) {
+                if(z.xtags && z.audioTrack && z.audioTrack.label
+                && !addedXtagLangs.includes(z.audioTrack.label)) {
                     xtagList.push([z.audioTrack.label, z.xtags].join())
+                    addedXtagLangs.push(z.audioTrack.label)
                 }
             })
 
@@ -206,15 +212,25 @@ module.exports = {
 
             // create request proto payload
             let videoFmt = preferedVideoFmt.itag;
-            let videoLmt = preferedVideoFmt.lastchanged;
+            let videoLmt = preferedVideoFmt.lastchanged
+                        || parseInt(preferedVideoFmt.lastModified)
 			let videoXtags = preferedVideoFmt.xtags
             let audioFmt = preferedAudioFmt.itag
             let audioLmt = preferedAudioFmt.lastchanged
+                        || parseInt(preferedAudioFmt.lastModified)
             let audioXtags = preferedAudioFmt.xtags || ""
+            let pchelperBoundPot = (p.pchelperBindingReq
+                                 && p.pchelperBindingReq.potBytes
+                                 && p.pchelperBindingReq.potKey)
+                                 ? [
+                                    p.pchelperBindingReq.potBytes,
+                                    p.pchelperBindingReq.potKey
+                                 ]
+                                 : false;
             let protoReq = createProto(
                 videoFmt, videoLmt, audioFmt,
                 audioLmt, audioXtags, r.ustreamer,
-                offset, videoXtags
+                offset, videoXtags, pchelperBoundPot
             )
 
             // send request
@@ -227,19 +243,38 @@ module.exports = {
                     callback(false)
                     return;
                 }
+                let gotRedirectData = false;
                 //console.log("trying pull with " + r.sabrUrl)
                 fetch(r.sabrUrl, {
                     "method": "POST",
                     "headers": {
-                        "user-agent": "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+                        "user-agent": "com.google.android.youtube/21.16.256 (Linux; U; Android 14) gzip"
                     },
-                    "body": protoReq
+                    "body": (yt2009utils.isUnsupportedNode()
+                            ? Buffer.from(protoReq) : protoReq)
                 }).catch(e => {
                     // retry on network error
                     pull()
                 }).then(r => {if(!r || !r.status) return;r.buffer().then(r => {
                     if(r.length < 1000) {
-                        console.log(`malformed resp? ${r.toString("base64")}`)
+                        console.log(`no media response? ${r.toString("base64")}`)
+                    }
+                    let parseOptions = {};
+                    if(req && req.query && req.query.return_part_lengths) {
+                        parseOptions.returnPartLengths = true;
+                    }
+                    if(p.supportsRedirectInMain) {
+                        parseOptions.supportsRedirectInMain = true;
+                    }
+                    if(DEV_SABR_DOWNLOAD_DEBUG) {
+                        let o = yt2009utils.seconds_to_time(
+                            Math.floor(offset / 1000)
+                        )
+                        let filename = `dsabr-raw-${playbackSession}-${offset}`
+                        console.log(
+                            `saving raw response for ${o} as ${filename}`
+                        )
+                        fs.writeFile("../assets/" + filename, r, (e) => {})
                     }
                     parseResponse(r, (data) => {
                         if(data.type && data.type == "redirect") {
@@ -259,15 +294,30 @@ module.exports = {
                             if(p.pongItag) {
                                 data.itag = preferedVideoFmt.itag
                             }
+                            if(gotRedirectData) {
+                                data.hasRedirect = true;
+                            }
+                            if(req.query.return_video_length) {
+                                try {
+                                    let z = players[p.id]
+                                    let l = z.videoDetails.lengthSeconds
+                                    data.videoLength = l;
+                                }
+                                catch(error) {
+                                    console.log(error, players[p.id])
+                                }
+                            }
+
+                            //console.log(data)
                             callback(data)
                         }
                     }, (redir) => {
                         if(redir) {
                             // use for later request
-                            //console.log("received sabr redir", redir)
                             players[p.id].sabrUrl = redir;
+                            gotRedirectData = true;
                         }
-                    })
+                    }, parseOptions)
                 })})
             }
             pull()
@@ -278,32 +328,54 @@ module.exports = {
         if(req.query.force_replayer) {
             console.log(`[sabr/${playbackSession}] force replayer called!`)
         }
+        function extractPlayerData(data, cId) {
+            if(data.streamingData) {
+                data.sabrUrl = data.streamingData.serverAbrStreamingUrl;
+                data.ustreamer = data.playerConfig.mediaCommonConfig
+                                    .mediaUstreamerRequestConfig
+                                    .videoPlaybackUstreamerConfig;
+                if(data.sabrUrl && data.sabrUrl.includes("expire=")) {
+                    data.expiry = parseInt(
+                        data.sabrUrl.split("expire=")[1].split("&")[0]
+                    ) * 1000
+                } else {
+                    data.expiry = Date.now() + (7200 * 1000) // 2 hrs
+                }
+            }
+            players[cId || p.id] = data;
+        }
+        if(p.useHfr) {
+            let id = p.id + "/hfr"
+            if(players[id] && players[id].expiry - 60000 >= Date.now()) {
+                processPlayer(players[id])
+            } else if(!players[id] && yt2009exports.read().players[id]) {
+                if(config.env == "dev") {
+                    console.log(`using cached exports player for ${id}`)
+                }
+                players[id] = yt2009exports.read().players[id]
+                extractPlayerData(players[id], id)
+                processPlayer(players[id])
+            } else if((!players[id] && !yt2009exports.read().players[id])
+            || (players[id] && players[id].expiry - 60000 >= Date.now())
+            || req.query.force_replayer == 1) {
+                if(config.env == "dev") {
+                    console.log(`using clean player for ${id}`)
+                }
+                yt2009utils.pullBarePlayer(p.id, (data) => {
+                    yt2009exports.extendWrite("players", id, data)
+                    players[id] = data;
+                    extractPlayerData(players[id], id)
+                    processPlayer(players[id])
+                }, {"highEndDevice": true})
+            }
+            return;
+        }
         if(!players[p.id] && yt2009exports.read().players[p.id]) {
             if(config.env == "dev") {
                 console.log(`using cached exports player for ${playbackSession}`)
             }
             players[p.id] = yt2009exports.read().players[p.id]
-            players[p.id].ustreamer = players[p.id].playerConfig
-                                      .mediaCommonConfig
-                                      .mediaUstreamerRequestConfig
-                                      .videoPlaybackUstreamerConfig
-            players[p.id].sabrUrl = players[p.id].streamingData
-                                    .serverAbrStreamingUrl
-            try {
-                let expiry = players[p.id].streamingData.adaptiveFormats[0]
-                             .url.split("expire=")[1].split("&")[0]
-                players[p.id].expiry = parseInt(expiry) * 1000
-            }
-            catch(error) {
-                if(players[p.id].streamingData
-                && players[p.id].streamingData.expiresInSeconds) {
-                    players[p.id].expiry = players[p.id].streamingData
-                                           .expiresInSeconds - 60
-                } else {
-                    let twoHours = 7200 * 1000
-                    players[p.id].expiry = Date.now() + twoHours
-                }
-            }
+            extractPlayerData(players[p.id])
         }
         if(players[p.id] && players[p.id].expiry - 60000 >= Date.now()
         && !req.query.force_replayer) {
@@ -315,25 +387,36 @@ module.exports = {
             if(config.env == "dev") {
                 console.log(`using clean player for ${playbackSession}`)
             }
-            if(config.wyjeba_typu_onesie) {
+            if(p.pchelperBindingReq) {
+                p.pchelperBindingReq.usePot = true;
+                //p.pchelperBindingReq.callbackPot = true;
+                p.pchelperBindingReq.query = {
+                    "video_id": p.id
+                }
+                yt2009mobilehelper.pullPlayer(p.pchelperBindingReq, (d) => {
+                    p.pchelperBindingReq.potBytes = d[1]
+                    p.pchelperBindingReq.potKey = d[2]
+                    extractPlayerData(d[0])
+                    processPlayer(players[p.id])
+                })
+            }
+            if(config.wyjeba_typu_onesie
+            || yt2009exports.read().session_use_onesie) {
                 yt2009utils.wyjebaTypuOnesie(p.id, (data) => {
-                    data.sabrUrl = data.streamingData.serverAbrStreamingUrl;
-                    data.ustreamer = data.playerConfig.mediaCommonConfig
-                                         .mediaUstreamerRequestConfig
-                                         .videoPlaybackUstreamerConfig;
-                    if(data.sabrUrl && data.sabrUrl.includes("expire=")) {
-                        data.expiry = parseInt(
-                            data.sabrUrl.split("expire=")[1].split("&")[0]
-                        ) * 1000
-                    } else {
-                        data.expiry = Date.now() + (7200 * 1000) // 2 hrs
-                    }
-                    players[p.id] = data;
+                    extractPlayerData(data)
+                    processPlayer(players[p.id])
+                })
+                return;
+            }
+            if(yt2009utils.isUnsupportedNode()) {
+                yt2009utils.pullBarePlayer(p.id, (data) => {
+                    extractPlayerData(data)
+                    processPlayer(data)
                 })
                 return;
             }
             let rHeaders = JSON.parse(JSON.stringify(yt2009constants.headers))
-            rHeaders["user-agent"] = "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+            rHeaders["user-agent"] = "com.google.android.youtube/21.16.256 (Linux; U; Android 14) gzip"
             if(yt2009signin.needed() && yt2009signin.getData().yAuth) {
                 let d = yt2009signin.getData().yAuth
                 rHeaders.Authorization = `Bearer ${d}`
@@ -348,120 +431,62 @@ module.exports = {
                     "body": pbmsg,
                     "agent": yt2009utils.createFetchAgent()
                 }).then(r => {r.buffer().then(b => {
-                    let resp = playerResponsePb.root.deserializeBinary(b)
-                    let formats = resp.toObject().formatsList[0]
-                    let bp = {} //bp -- backport
-                    let expire = "0"
-                    function backportFormat(f) {
-                        let a = JSON.parse(JSON.stringify(f))
-                        a.qualityLabel = f.qualitylabel;
-                        a.bitrate = f.totalbitrate;
-                        a.mimeType = f.mimetype;
-                        a.itag = f.formatid
-                        if(f.audiotrackList && f.audiotrackList[0]) {
-                            a.isOriginal = false;
-                            let at = f.audiotrackList[0]
-                            if(f.xtags) {
-                                try {
-                                    let xtagsProto = playerResponsePb.xtags
-                                                 .deserializeBinary(f.xtags);
-                                    xtagsProto = xtagsProto.toObject()
-                                    let isOg = xtagsProto.partList.filter(s => {
-                                        return s.value == "original"
-                                    })[0]
-                                    if(isOg) {
-                                        a.isOriginal = true;
-                                    }
-                                }
-                                catch(error) {}
-                            }
-                            a.audioTrack = {
-                                "label": at.displayname,
-                                "vss_id": at.vssid,
-                                "audioIsDefault": Boolean(at.isdefault)
-                            }
-                        } else {
-                            a.audioTrack = false;
-                        }
-                        if(a.url && a.url.includes("expire=")) {
-                            expire = a.url.split("expire=")[1].split("&")[0]
-                        }
-                        return a;
-                    }
-                    if(!formats) {
-                        console.log(`no streamingData for sabr!`)
-                        if(config.env == "dev") {
-                            let a = "sabr-error-" + Date.now()
-                            console.log(`saving pb response to ./${a}`)
-                            require("fs").writeFileSync(a, b)
-                        }
-                        callback(false)
-                        return;
-                    }
-                    if(formats.dashformatList) {
-                        if(!bp.streamingData) {
-                            bp.streamingData = {}
-                        }
-                        bp.streamingData.adaptiveFormats = []
-                        formats.dashformatList.forEach(f => {
-                            bp.streamingData.adaptiveFormats.push(
-                                backportFormat(f)
-                            )
-                        })
-                    }
-
-                    let ustreamerConfig = resp.toObject()
-                                          .playerconfigmsgList[0]
-                                          .mediacommonconfigmsgList[0]
-                                          .mediaustreamerconfigList[0]
-                                          .mediaustreamerrequestconfig
-                    bp.ustreamer = ustreamerConfig;
-                    bp.sabrUrl = formats.serverabrstreamingurl;
-                    bp.expiry = parseInt(expire) * 1000
-                    players[p.id] = bp;
-                    processPlayer(bp)
+                    let player = yt2009utils.protoportPlayer(b)
+                    extractPlayerData(player)
+                    processPlayer(player)
                 })})
             })
         }
     },
 
     "createProto": function(
-        videoItagN, videoLmt, audioItagN, audioLmt, audioXtags, ustreamer, offset, videoXtags
+        videoItagN, videoLmt, audioItagN, audioLmt,
+        audioXtags, ustreamer, offset, videoXtags,
+        pchelperPot
     ) {
         const requestProto = require("./proto/sabr_pb")
         let videoItag = new requestProto.itagData()
         videoItag.setItag(videoItagN)
-        videoItag.setLastmodifiedtime(videoLmt)
+        if(videoLmt) {
+            videoItag.setLastmodifiedtime(videoLmt)
+        }
 		if(videoXtags) {
 			videoItag.setDrcstring(videoXtags)
 		}
         let audioItag = new requestProto.itagData()
         audioItag.setItag(audioItagN)
-        audioItag.setLastmodifiedtime(audioLmt)
+        if(audioLmt) {
+            audioItag.setLastmodifiedtime(audioLmt)
+        }
         audioItag.setDrcstring(audioXtags ? audioXtags : "")
         let abrReq = new requestProto.root()
         let abrNineteen = new requestProto.root.sourcePlayer()
         let context = new requestProto.clientMsg()
-        context.setDevicemake("Google")
-        context.setDevicemodel("Android SDK built for x86")
         context.setClientnumber(3) // ANDROID
-        context.setClientversion("20.06.36")
+        context.setClientversion("21.16")
         context.setOsname("Android")
         context.setOsversion("10")
         context.setHl("en")
         context.setGl("US")
         context.setUtcoffsetminutes(60)
         context.setTimezone("Europe/Warsaw")
-        context.setDevicecodename("ranchu;")
         abrNineteen.addClient(context)
+        let potBytes = Buffer.from([1])
+        let potKey = Buffer.from([1])
         if(yt2009exports.read().potBytes && yt2009exports.read().potKey) {
-            let pot = new requestProto.serviceIntegrityDimensionsMsg()
-            let content = new requestProto.serviceIntegrityDimensionsMsg.contents()
-            content.setEncryptdata(yt2009exports.read().potBytes)
-            content.setTokendata(yt2009exports.read().potKey)
-            pot.addContent(content)
-            abrNineteen.addServiceintegritydimensions(pot)
+            potBytes = yt2009exports.read().potBytes
+            potKey = yt2009exports.read().potKey
         }
+        if(pchelperPot && pchelperPot[0] && pchelperPot[1]) {
+            potBytes = pchelperPot[0]
+            potKey = pchelperPot[1]
+        }
+        let pot = new requestProto.serviceIntegrityDimensionsMsg()
+        let content = new requestProto.serviceIntegrityDimensionsMsg.contents()
+        content.setEncryptdata(potBytes)
+        content.setTokendata(potKey)
+        pot.addContent(content)
+        abrNineteen.addServiceintegritydimensions(pot)
         let abrItagsData = new requestProto.root.sourcePlayer.abrRequestMsg()
         abrItagsData.addVideoitag(videoItag)
         abrItagsData.addAudioitag(audioItag)
@@ -481,7 +506,7 @@ module.exports = {
         return abrReq.serializeBinary()
     },
 
-    "parseResponse": function(r, fCallback, redirCallback, parseAsOnesieWyjebka) {
+    "parseResponse": function(r, fCallback, redirCallback, parseOptions) {
         // root ump parse logic
         // https://github.com/LuanRT/googlevideo/blob/main/src/core/UMP.ts
         // https://github.com/LuanRT/googlevideo/blob/main/src/core/ChunkedDataBuffer.ts
@@ -743,7 +768,7 @@ module.exports = {
             }
         }
 
-        if(parseAsOnesieWyjebka) {
+        if(parseOptions && parseOptions.parseAsOnesieWyjebka) {
             let parts = []
             let umpParse = new ump(new chunkedDataBuffer([r]))
             umpParse.parse(function(part) {
@@ -767,6 +792,9 @@ module.exports = {
         let videoInit;
         let fragments = {}
         let fullRes = r;
+        let contentLengths = {}
+        let liveHead = null;
+        let redirect = null;
 
         // concat fragments and write
         function finalize() {
@@ -792,6 +820,18 @@ module.exports = {
                 }
 
                 finalFragments[n] = wholeChunk
+            }
+
+            if(parseOptions && parseOptions.returnPartLengths) {
+                finalFragments.contentLengths = contentLengths;
+            }
+
+            if(liveHead) {
+                finalFragments.liveHead = liveHead;
+            }
+
+            if(redirect) {
+                finalFragments.hasRedirect = true;
             }
 
             // output callback
@@ -828,6 +868,9 @@ module.exports = {
                 }
                 redirUrl = redirUrl.join("")
                 redirCb(redirUrl)
+                if(parseOptions && parseOptions.supportsRedirectInMain) {
+                    redirect = redirUrl;
+                }
             }
 
             // actual media bytes
@@ -841,6 +884,24 @@ module.exports = {
                     return s.chunknumber == chunk;
                 })[0]
                 var mdata = m.data.slice(1)
+
+                // content times if needed
+                if(parseOptions
+                && parseOptions.returnPartLengths
+                && header.chunkmediadata) {
+                    try {
+                        let ts = header.chunkmediadata.timescale
+                        // resulting values are in seconds
+                        let start = header.chunkmediadata.starttime / ts;
+                        let id = header.itag + "-" + header.totalchunknumber;
+                        contentLengths[id] = {
+                            "s": start,
+                            "ts": ts,
+                            "l": header.chunkmediadata.length
+                        }
+                    }
+                    catch(error) {}
+                }
 
                 // should fill init
                 if(header.isinitchunk) {
@@ -857,6 +918,22 @@ module.exports = {
                     }
                     fragments[id].push(Buffer.from(mdata))
                 }
+            })
+
+            // live headers on streams
+            var tLiveHeaders = allParts.filter(function(s) {
+                return s.friendlyType == "LIVE_HEADER"
+            })
+            tLiveHeaders.forEach(function(l) {
+                try {
+                    var d = sabrResponsePb.liveMetadata
+                            .deserializeBinary(l.data)
+                            .toObject()
+                    if(d && d.head) {
+                        liveHead = d.head;
+                    }
+                }
+                catch(error){}
             })
 
             finalize()
@@ -883,6 +960,9 @@ module.exports = {
                 redirUrl = redirUrl.join("")
                 redirCb(redirUrl)
                 finalFragments = {"type": "redirect"}
+                if(parseOptions && parseOptions.supportsRedirectInMain) {
+                    finalFragments.hasRedirect = true;
+                }
                 fCallback(finalFragments)
                 return;
             }
@@ -905,6 +985,10 @@ module.exports = {
                         friendlyType = "MEDIA_END"
                         break
                     }
+					case 31: {
+						friendlyType = "LIVE_HEADER"
+						break;
+					}
                     case 43: {
                         friendlyType = "REDIR"
                         break;
@@ -921,7 +1005,449 @@ module.exports = {
         }
 
         parserStart()
+    },
+
+    "download": function(id, quality, callback) {
+        let fIndicator = `${id}`
+        if(quality && quality !== "360p") {
+            fIndicator += `-${quality}`
+        }
+        if(downloadProgresses.includes(fIndicator)) {
+            // sabr download of this video already running, wait for complete
+            let x = setInterval(() => {
+                if(!downloadProgresses.includes(fIndicator)) {
+                    clearInterval(x)
+                    callback(`/assets/${fIndicator}.mp4`)
+                }
+            }, 500)
+            return;
+        }
+        if(config.env == "dev") {
+            console.log(`starting sabr download of ${fIndicator}`)
+        }
+        function freeupProgress() {
+            downloadProgresses = downloadProgresses.filter(s => {
+                return s !== fIndicator
+            })
+        }
+        downloadProgresses.push(fIndicator)
+        let fReq = {
+            "headers": {},
+            "query": {
+                "hd": 1,
+                "return_video_length": 1,
+                "return_part_lengths": 1
+                //"force_replayer": 0/1
+            }
+        }
+        // list of available qualities (handler will use top available from those)
+        let qList = ["360p", "240p", "144p"]
+        switch(quality) {
+            case "1080p": {
+                fReq.headers.cookie = "hd_1080"
+                qList = ["1080p", "720p", "480p", "360p", "240p", "144p"]
+                break;
+            }
+            case "720p": {
+                qList = ["720p", "480p", "360p", "240p", "144p"]
+                break;
+            }
+            case "480p": {
+                qList = ["480p", "360p", "240p", "144p"]
+                break;
+            }
+        }
+        let s = this.initPlaybackSession(id, qList).split("pid=")[1]
+        let writeNewDuration = this.writeNewDuration;
+        let thisRef = this;
+        let writtenVideoFiles = []
+        let writtenAudioFiles = []
+        let receivedPartIndexes = []
+        let receivedParts = {}
+        let offsetSeconds = 0;
+        let videoLength = 0;
+        let concurrentReplayerCount = 0;
+        let contentLengths = {}
+        function downloadPart() {
+            // receive parts
+            thisRef.handlePlayer(s, offsetSeconds * 1000, fReq, (data) => {
+                if(fReq.query.force_replayer) {
+                    fReq.query.force_replayer = null;
+                    delete fReq.query.force_replayer;
+                }
+                if(!data) {
+                    callback(false)
+                    freeupProgress()
+                    return;
+                }
+                let hasRedirect = false;
+                let partCount = 0;
+                for(let part in data) {
+                    //console.log(`got response part ${part}`)
+                    switch(part) {
+                        case "xtags":
+                        case "usedXtag":
+                        case "videoMime":
+                        case "itag": {
+                            break;
+                        }
+                        case "videoLength": {
+                            videoLength = parseInt(data[part])
+                            break;
+                        }
+                        case "contentLengths": {
+                            for(let p in data[part]) {
+                                contentLengths[p] = data[part][p]
+                            }
+                            break;
+                        }
+                        case "hasRedirect": {
+                            hasRedirect = true
+                            break;
+                        }
+                        default: {
+                            let o = offsetSeconds.toString()
+                            if(!receivedParts[o]) {
+                                receivedParts[o] = []
+                                receivedPartIndexes.push(o)
+                            }
+                            receivedParts[o].push(part)
+                            let fname = `../assets/dsabr-${s}-${part}`
+                            if(data.contentLengths
+                            && data.contentLengths[part]) {
+                                let cl = data.contentLengths[part]
+                                data[part] = writeNewDuration(
+                                    data[part], cl.l, cl.ts
+                                )
+                            } else if(DEV_SABR_DOWNLOAD_DEBUG) {
+                                console.log(
+                                    `[sabr] no contentlength for ${part}?`
+                                )
+                            }
+                            partCount++
+                            if(!fs.existsSync(fname)) {
+                                //console.log(`received ${s}-${part}`)
+                                let itag = parseInt(part.split("-")[0])
+                                if(audioItags.includes(itag)) {
+                                    // is audio itag
+                                    writtenAudioFiles.push(fname)
+                                } else {
+                                    // is video
+                                    writtenVideoFiles.push(fname)
+                                }
+                                fs.writeFileSync(fname, data[part])
+                            }
+                            break;
+                        }
+                    }
+                }
+                if(offsetSeconds >= videoLength) {
+                    // end of video
+                    
+                    // list audio fragments for ffmpeg
+                    let audioAssetsFname = `../assets/assets-${s}-audio`
+                    let audioAssetsFiles = []
+                    writtenAudioFiles.forEach(f => {
+                        audioAssetsFiles.push(`file '${__dirname}/${f}'`)
+                    })
+                    fs.writeFileSync(
+                        audioAssetsFname,
+                        audioAssetsFiles.join("\n")
+                    )
+
+                    // list video fragments for ffmpeg
+                    let videoAssetsFname = `../assets/assets-${s}-video`
+                    let videoAssetsFiles = []
+                    writtenVideoFiles.forEach(f => {
+                        videoAssetsFiles.push(`file '${__dirname}/${f}'`)
+                    })
+                    fs.writeFileSync(
+                        videoAssetsFname,
+                        videoAssetsFiles.join("\n")
+                    )
+
+                    // create end fname
+                    let targetFname = `/assets/${id}`
+                    if(quality && quality !== "360p") {
+                        targetFname += "-" + quality + ".mp4"
+                    } else {
+                        targetFname += ".mp4"
+                    }
+
+                    // call ffmpeg to merge all together
+                    // first audio-video parts to ones,
+                    // then both of those to create a target mp4
+                    let callbacksRequired = 2;
+                    let callbacksDone = 0;
+                    function callFfmpeg(fileList, target, callback) {
+                        let ffmpegCmd = [
+                            "ffmpeg",
+                            "-y",
+                            "-safe 0",
+                            "-f concat",
+                            `-i "${__dirname}/${fileList}"`,
+                            "-c copy",
+                            "-movflags +faststart",
+                            `"${__dirname}/..${target}"`
+                        ].join(" ")
+                        //console.log(`calling ${ffmpegCmd}`)
+                        child_process.exec(ffmpegCmd, (error, stdout, stderr) => {
+                            if(fs.existsSync(`..${target}`)) {
+                                callback(target)
+                            } else {
+                                callback(false)
+                            }
+                        })
+                    }
+
+                    callFfmpeg(
+                        audioAssetsFname,
+                        targetFname + "-a.m4a",
+                        (c) => {
+                            markCallbackDone(c)
+                        }
+                    )
+                    callFfmpeg(
+                        videoAssetsFname,
+                        targetFname + "-v.mp4",
+                        (c) => {
+                            markCallbackDone(c)
+                        }
+                    )
+
+                    let completeStatuses = []
+                    function markCallbackDone(c) {
+                        completeStatuses.push(c)
+                        callbacksDone++
+                        if(callbacksDone >= callbacksRequired
+                        && !completeStatuses.filter(z => {
+                            return !z
+                        })[0]) {
+                            // all completed well?
+                            let ffmpegCmd = [
+                                "ffmpeg",
+                                "-y",
+                                `-i "${__dirname}/..${targetFname}-a.m4a"`,
+                                `-i "${__dirname}/..${targetFname}-v.mp4"`,
+                                "-map 0:a",
+                                "-map 1:v",
+                                "-c:v copy",
+                                "-c:a copy",
+                                "-movflags +faststart",
+                                `"${__dirname}/..${targetFname}"`
+                            ].join(" ")
+                            child_process.exec(ffmpegCmd, (e, so, se) => {
+                                if(fs.existsSync(`..${targetFname}`)) {
+                                    callback(targetFname)
+                                    freeupProgress()
+                                } else {
+                                    callback(false)
+                                    freeupProgress()
+                                }
+                                setTimeout(() => {
+                                    writtenAudioFiles.forEach(f => {
+                                        try {
+                                            fs.unlink(f, (e) => {})
+                                        }
+                                        catch(error){}
+                                    })
+                                    writtenVideoFiles.forEach(f => {
+                                        try {
+                                            fs.unlink(f, (e) => {})
+                                        }
+                                        catch(error){}
+                                    })
+                                    try {
+                                        fs.unlink(
+                                            `..${targetFname}-a.m4a`, (e) => {}
+                                        )
+                                        fs.unlink(
+                                            `..${targetFname}-v.mp4`, (e) => {}
+                                        )
+                                        fs.unlink(audioAssetsFname, (e) => {})
+                                        fs.unlink(videoAssetsFname, (e) => {})
+                                    }
+                                    catch(error){}
+                                }, 1000)
+                            })
+                        } else if(callbacksDone >= callbacksRequired) {
+                            callback(false);
+                            freeupProgress()
+                        }
+                    }
+
+                    return;
+                }
+                if(DEV_SABR_DOWNLOAD_DEBUG) {
+                    let o = yt2009utils.seconds_to_time(offsetSeconds)
+                    console.log(
+                        `[sabr] got response for offset ${o} - ${partCount} ps`
+                    )
+                }
+                if(partCount >= 1) {
+                    // safe to call next
+                    concurrentReplayerCount = 0;
+                    let timeout = 150;
+                    if(offsetSeconds >= 180) {
+                        timeout = 350
+                    }
+                    setTimeout(() => {
+                        offsetSeconds += (
+                            !config.sabr_downloader_alt_offset ? 4.5 : 2.5
+                        )
+                        downloadPart()
+                    }, 150)
+                } else {
+                    // no parts? try recalling
+                    if(DEV_SABR_DOWNLOAD_DEBUG) {
+                        console.log(
+                            `[sabr] no parts? (hasRedirect: ${hasRedirect})`
+                        )
+                    }
+                    if(!hasRedirect) {
+                        concurrentReplayerCount++
+                        if(concurrentReplayerCount > 3) {
+                            // not!
+                            callback(false)
+                            freeupProgress()
+                            return;
+                        }
+                        fReq.query.force_replayer = 1
+                    }
+                    setTimeout(() => {
+                        downloadPart()
+                    }, 500)
+                }
+            })
+        }
+        downloadPart()
+    },
+
+    "writeNewDuration": function(f, newDurationScaled, newTimescale) {
+        let cursor = 0;
+        
+        // based on https://developer.apple.com/standards/qtff-2001.pdf
+        function readInt(part) {
+            let nums = []
+            for(let byte of part) {
+                nums.push(byte)
+            }
+            nums = nums.map(s => {
+                return s.toString(16).padStart(2, "0")
+            }).join("")
+            return parseInt(nums, 16)
+        }
+        function createInt(int, length) {
+            if(!length) length = 4
+            let i = int.toString(16).padStart(length * 2, "0")
+            let arrayForm = Buffer.from(i.match(/.{1,2}/g).map(s => {
+                return parseInt(s, 16)
+            }))
+            return arrayForm
+        }
+        function overwriteData(start, newData) {
+            let i = 0;
+            for(let byte of newData) {
+                f[start + i] = byte;
+                i++
+            }
+        }
+        
+        let newDuration = createInt(newDurationScaled)
+        newTimescale = createInt(newTimescale)
+        
+        // modify mvhd (movie header)
+        cursor = f.indexOf("mvhd") + 16
+        overwriteData(cursor, newTimescale)
+        cursor += 4
+        overwriteData(cursor, newDuration)
+        
+        // modify tkhd (track header)
+        cursor = f.indexOf("tkhd") + 24
+        overwriteData(cursor, newDuration)
+        
+        // modify edts (edit atom)
+        cursor = f.indexOf("edts") + 16
+        let edtsBoxCount = readInt(f.slice(cursor, cursor + 4))
+        if(edtsBoxCount >= 1) {
+            // first box in edts is duration in our timescale
+            cursor += 4
+            overwriteData(cursor, newDuration)
+        }
+        
+        // modify mdhd (media header)
+        cursor = f.indexOf("mdhd") + 16
+        overwriteData(cursor, newTimescale)
+        cursor += 4
+        overwriteData(cursor, newDuration)
+
+        // remove sidx if present
+        cursor = f.indexOf("sidx")
+        if(cursor !== -1) {
+            let sidxLength = readInt(f.slice(cursor - 4, cursor))
+            let beforeSidx = f.slice(0, cursor - 4)
+            let afterSidx = f.slice(cursor - 4 + sidxLength)
+            f = Buffer.concat([beforeSidx, afterSidx])
+        }
+
+        // blank out tfdt (start offset)
+        cursor = f.indexOf("tfdt")
+        if(cursor !== -1) {
+            let tfdtLength = readInt(f.slice(cursor - 4, cursor))
+            let blankTfdt = createInt(0, tfdtLength - 8) // size(4) + "tfdt"(4)
+            overwriteData(cursor + 4, blankTfdt)
+        }
+
+        return f;
+    },
+
+    "writeOngoingFetch": function(fetchId) {
+        ongoingFetchPfids[fetchId] = []
+    },
+
+    "callbackOngoingFetch": function(fetchId, data) {
+        try {
+            function canCallback() {
+                ongoingFetchPfids[fetchId].forEach(c => {
+                    c(data)
+                })
+                ongoingFetchPfids[fetchId] = null;
+                delete ongoingFetchPfids[fetchId]
+            }
+            if(ongoingFetchPfids[fetchId].length == 0) {
+                // wait for connection for 1s
+                let z = 0
+                let x = setInterval(() => {
+                    if(ongoingFetchPfids[fetchId].length >= 1) {
+                        canCallback()
+                        clearInterval(x)
+                        return;
+                    }
+                    z++
+                    if(z >= 100) {
+                        // abandon
+                        clearInterval(x)
+                        ongoingFetchPfids[fetchId] = null;
+                        delete ongoingFetchPfids[fetchId]
+                        return;
+                    }
+                }, 10)
+            } else {
+                canCallback()
+            }
+        }
+        catch(error){}
+    },
+
+    "hookToOngoingFetch": function(fetchId, callback) {
+        if(!ongoingFetchPfids[fetchId]) return false;
+        ongoingFetchPfids[fetchId].push(callback)
+    },
+
+    "hasOngoingFetch": function(fetchId) {
+        return !!(ongoingFetchPfids[fetchId])
     }
 }
 
 yt2009exports.writeData("umpParseFun", module.exports.parseResponse)
+yt2009exports.writeData("sabrMirror", module.exports)

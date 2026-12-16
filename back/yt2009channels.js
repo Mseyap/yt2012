@@ -18,8 +18,12 @@ const config = require("./config.json")
 const userid_cache = require("./cache_dir/userid_cache")
 const overrideBgs = require("./channel_backgrounds.json")
 const customChannel = require("./proto/yt2009_channel_pb")
+const communityRequest = require("./proto/community_tab_request_pb")
 const yt2009homepage = require("./yt2009homepage");
 const devTimings = false;
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
 
 const channel_code = fs.readFileSync("../channelpage.htm").toString();
 
@@ -94,8 +98,8 @@ module.exports = {
                 earlyProgressPulls.push(id)
             }
             writeTimingData("userid get")
-            let cached = n_impl_yt2009channelcache.read("main")[id]
-                      || n_impl_yt2009channelcache.read("main")[url]
+            let cached = n_impl_yt2009channelcache.read("main", id)
+                      || n_impl_yt2009channelcache.read("main", url)
             // read from cache
             if(cached
             && cached.oldTryoutComplete
@@ -112,10 +116,25 @@ module.exports = {
                 let fetchesCompleted = 0;
                 let fullData = {}
 
+                // check whether old background/banners can be used
+                this.tryout_legacy_images(id, (tryout) => {
+                    writeTimingData("tryout legacy images")
+                    if(fetchesCompleted >= (fetchesRequired - 1)
+                    && n_impl_yt2009channelcache.read("main", id)) {
+                        let fd = n_impl_yt2009channelcache.read("main", id)
+                        for(let property in tryout) {
+                            fd[property] = tryout[property]
+                        }
+                        n_impl_yt2009channelcache.write("main", id, fd)
+                    } else {
+                        for(let property in tryout) {
+                            fullData[property] = tryout[property]
+                        }
+                    }
+                })
+
                 // clean fetch the channel
-                fetch(`https://www.youtube.com/youtubei/v1/browse?key=${
-                    yt2009html.get_api_key()
-                }`, {
+                fetch(`${hostname}/youtubei/v1/browse`, {
                     "headers": yt2009constants.headers,
                     "referrer": "https://www.youtube.com/",
                     "referrerPolicy": "strict-origin-when-cross-origin",
@@ -171,15 +190,28 @@ module.exports = {
                     })
                 })})
 
-                // pull videos at the same time
-                // shortens load times
+                // pull videos
                 this.get_direct_by_chipparam(
                     templates.popularChip, id, (vids) => {
-                        fullData.videos = vids;
-                        writeTimingData("separate videos fetch")
-                        fetchesCompleted++
-                        if(fetchesCompleted >= fetchesRequired) {
-                            sendResponse(fullData)
+                        if(!vids || vids.length == 0) {
+                            // retry with backupchip (no sorting)
+                            this.get_direct_by_chipparam(
+                                templates.backupBasicChip, id, (vs) => {
+                                    fullData.videos = vs;
+                                    writeTimingData("separate videos fetch")
+                                    fetchesCompleted++
+                                    if(fetchesCompleted >= fetchesRequired) {
+                                        sendResponse(fullData)
+                                    }
+                                }
+                            )
+                        } else {
+                            fullData.videos = vids;
+                            writeTimingData("separate videos fetch")
+                            fetchesCompleted++
+                            if(fetchesCompleted >= fetchesRequired) {
+                                sendResponse(fullData)
+                            }
                         }
                     }
                 )
@@ -204,16 +236,16 @@ module.exports = {
                 )
 
                 // community tab
-                const browseNavigation = require("./proto/popularVidsChip_pb")
-                let communityCont = new browseNavigation.vidsChip()
-                let msg = new browseNavigation.vidsChip.nestedMsg1()
-                msg.setChannelid(id)
-                msg.setChipparam("EgVwb3N0c6oDCAoEUlVGQigK8gYECgJKAA")
-                communityCont.addMsg(msg)
+                const browseNavigation = require("./proto/browse_navigation_pb")
+                let communityCont = new browseNavigation.root()
+                let msg = new browseNavigation.root.browseNavigation()
+                msg.setBrowseid(id)
+                msg.setParams("EgVwb3N0c6oDCAoEUlVGQigK8gYECgJKAA")
+                communityCont.setMsg(msg)
                 let communityTab = encodeURIComponent(Buffer.from(
                     communityCont.serializeBinary()
                 ).toString("base64").replace("+", "-"))
-                fetch(`https://www.youtube.com/youtubei/v1/browse`, {
+                fetch(`${hostname}/youtubei/v1/browse`, {
                     "headers": yt2009constants.headers,
                     "referrer": "https://www.youtube.com/",
                     "referrerPolicy": "strict-origin-when-cross-origin",
@@ -242,23 +274,6 @@ module.exports = {
                         sendResponse(fullData)
                     }
                 })})
-
-                // check whether old background/banners can be used
-                this.tryout_legacy_images(id, (tryout) => {
-                    writeTimingData("tryout legacy images")
-                    if(fetchesCompleted >= (fetchesRequired - 1)
-                    && n_impl_yt2009channelcache.read("main")[id]) {
-                        let fd = n_impl_yt2009channelcache.read("main")[id]
-                        for(let property in tryout) {
-                            fd[property] = tryout[property]
-                        }
-                        n_impl_yt2009channelcache.write("main", id, fd)
-                    } else {
-                        for(let property in tryout) {
-                            fullData[property] = tryout[property]
-                        }
-                    }
-                })
             }
 
             function sendResponse(data) {
@@ -343,10 +358,7 @@ module.exports = {
             "description": r.metadata.channelMetadataRenderer.description
                             .split("\n").join("<br>") || ""
         }
-        // recently, an A/B test was launched that doesn't use
-        // c4TabbedHeaderRenderer which was used for a long time before that.
-        // the following code mitigation could have been simpler
-        // but i want to keep it readable.
+        // post-early-2024 viewmodel channel
         let useViewmodelParse = false;
         if(r.header.pageHeaderRenderer) {
             useViewmodelParse = true
@@ -490,33 +502,36 @@ module.exports = {
             data.bannerUrl = banner
 
             if(!data.bannerUrl) {
-                fs.writeFileSync(`../assets/${data.newBanner}`, "")
-                additionalFetchesCompleted++;
-                if(additionalFetchesCompleted >= fetchesRequired) {
-                    callback(data)
-                }
+                fs.writeFile(`../assets/${data.newBanner}`, "", () => {
+                    additionalFetchesCompleted++;
+                    if(additionalFetchesCompleted >= fetchesRequired) {
+                        callback(data)
+                    }
+                })
                 return;
             }
             fetch(banner, {
                 "headers": yt2009constants.headers
             }).then(r => {
                 r.buffer().then(buffer => {
-                    fs.writeFileSync(`../assets/${data.newBanner}`, buffer)
+                    fs.writeFile(`../assets/${data.newBanner}`, buffer, () => {
+                        additionalFetchesCompleted++;
+                        if(additionalFetchesCompleted >= fetchesRequired) {
+                            callback(data)
+                        }
+                    })
+                })
+            }).catch(e => {
+                fs.writeFile(`../assets/${data.newBanner}`, "", () => {
+                    delete data.banner;
+                    delete data.newBanner;
+                    delete data.bannerUrl;
                     additionalFetchesCompleted++;
                     if(additionalFetchesCompleted >= fetchesRequired) {
                         callback(data)
                     }
+                    return;
                 })
-            }).catch(e => {
-                fs.writeFileSync(`../assets/${data.newBanner}`, "")
-                delete data.banner;
-                delete data.newBanner;
-                delete data.bannerUrl;
-                additionalFetchesCompleted++;
-                if(additionalFetchesCompleted >= fetchesRequired) {
-                    callback(data)
-                }
-                return;
             })
         }
         catch(error) {
@@ -571,28 +586,28 @@ module.exports = {
 
        // playlists
        let playlist_list = {}
-       if(n_impl_yt2009channelcache.read("playlist")[data.id]
+       if(n_impl_yt2009channelcache.read("playlist", data.id)
        || !data.tabParams
        || !data.tabParams["playlists"]) {
            markCompleteStep()
        } else {
            yt2009utils.channelGetSectionByParam(
                data.id, data.tabParams["playlists"], (r => {
-                   let tab = yt2009utils.channelJumpTab(r, "playlists")
-                                       .content
-                                       .sectionListRenderer.contents[0]
-                                       .itemSectionRenderer.contents[0]
-                   try {
-                       playlist_list = yt2009utils.parseChannelPlaylists(tab)
-                   }
-                   catch(error) {}
-        
-                   n_impl_yt2009channelcache.write(
-                       "playlist",
-                       data.id,
-                       JSON.parse(JSON.stringify(playlist_list))
-                   )
-                   markCompleteStep()
+                    let tab = yt2009utils.channelJumpTab(r, "playlists")
+                                        .content
+                                        .sectionListRenderer.contents[0]
+                                        .itemSectionRenderer.contents[0]
+                    try {
+                        playlist_list = yt2009utils.parseChannelPlaylists(tab)
+                    }
+                    catch(error) {}
+         
+                    n_impl_yt2009channelcache.write(
+                        "playlist",
+                        data.id,
+                        JSON.parse(JSON.stringify(playlist_list))
+                    )
+                    markCompleteStep()
                }
            ))
        }
@@ -1309,7 +1324,7 @@ module.exports = {
                             try {callback(code)}catch(error) {}
                         }
                     }, 100)
-                })
+                }, true)
             }
         }
         checkPchelperLogin()
@@ -1336,27 +1351,33 @@ module.exports = {
         let pchelperSetupDelimiter = "═"
         if(data.properties && data.properties.description
         && data.properties.description.includes(pchelperSetupDelimiter)) {
-            // has done pchelper user setup
+            if(!clearDescription) {
+                clearDescription = data.properties.description
+            }
+            // has done pchelper user setup, probably
             let tempd = data.properties.description.split("<br>").join("\n")
-            let part = tempd.split(
-                "\n\n" + pchelperSetupDelimiter
-            )[1].split("\n\n")[0]
-            part = pchelperSetupDelimiter + part
-            part.split("\n" + pchelperSetupDelimiter).forEach(c => {
-                let key = c.split(": ")[0]
-                           .replace(pchelperSetupDelimiter + " ", "")
-                           .split("\n").join("").trim()
-                let value = c.split(": ")
-                value.shift()
-                value = value.join(": ")
-                value = value.split("\n")
-                while(typeof(value[value.length - 1]) == "string"
-                && value[value.length - 1] == "") {
-                    value.pop()
-                }
-                value = value.join("\n").trim()
-                customPchelperProperties[key] = value;
-            })
+            try {
+                let part = tempd.split(
+                    "\n\n" + pchelperSetupDelimiter
+                )[1].split("\n\n")[0]
+                part = pchelperSetupDelimiter + part
+                part.split("\n" + pchelperSetupDelimiter).forEach(c => {
+                    let key = c.split(": ")[0]
+                            .replace(pchelperSetupDelimiter + " ", "")
+                            .split("\n").join("").trim()
+                    let value = c.split(": ")
+                    value.shift()
+                    value = value.join(": ")
+                    value = value.split("\n")
+                    while(typeof(value[value.length - 1]) == "string"
+                    && value[value.length - 1] == "") {
+                        value.pop()
+                    }
+                    value = value.join("\n").trim()
+                    customPchelperProperties[key] = value;
+                })
+            }
+            catch(error){}
         }
 
         // wayback_features init
@@ -1405,9 +1426,9 @@ module.exports = {
         // channel avatar
         let channelAvatar = data.avatar
         if(flags.includes("default_avataradapt")) {
-            if(yt2009defaultavatarcache.use(`../${data.avatar}`)) {
-                channelAvatar = "/assets/site-assets/default.png"
-            }
+            channelAvatar = "/avatar_wait?av="
+                            + data.avatar
+                            + "&defaultadapt=1"
         } else if(
             flags.includes("default_avatar")
         && !flags.includes("default_avataradapt")
@@ -1422,7 +1443,7 @@ module.exports = {
         // use_ryd clientside
         code = code.replace(`<!--yt2009_ryd_set-->`, `
         <script>
-            use_ryd = true;
+            window.use_ryd = true;
             use_ryd_first_video();
         </script>`)
 
@@ -1470,11 +1491,15 @@ module.exports = {
                 },
                 "id": data.id
             })
-            fs.writeFileSync(
+            fs.writeFile(
                 "./cache_dir/public_channel_listing.json",
-                JSON.stringify(featured_channels)
+                JSON.stringify(featured_channels),
+                () => {}
             )
         }
+
+        // id
+        code = code.split("yt2009_channel_id").join(data.id)
 
         /*
         =======
@@ -1489,7 +1514,8 @@ module.exports = {
         function videosRender() {
             videosSource = videosSource.filter(s => {return !(
                 s.badges
-                && s.badges.includes("BADGE_STYLE_TYPE_MEMBERS_ONLY")
+                && (s.badges.includes("BADGE_STYLE_TYPE_MEMBERS_ONLY")
+                || s.badges.includes("BADGE_MEMBERS_ONLY"))
             )})
 
             // fake_dates shenanigans
@@ -1548,7 +1574,9 @@ module.exports = {
                         upload_date, yt2009languages.get_language(req)
                     ) : "",
                     ratings_est,
-                    req.protocol
+                    req.protocol,
+                    false,
+                    flags.includes("show_times") ? video.length : ""
                 )
                 video_index++;
             })
@@ -1588,7 +1616,9 @@ module.exports = {
                         upload_date, yt2009languages.get_language(req)
                     ) : "",
                     ratings_est,
-                    req.protocol
+                    req.protocol,
+                    false,
+                    flags.includes("show_times") ? video.length : ""
                 )
                 video_index++;
             })
@@ -1652,7 +1682,8 @@ module.exports = {
                 let comments_html = ``
                 if(saved_channel_comments[video.id]
                 && saved_channel_comments[video.id].length > 0
-                && !wayback_settings.includes("comments")) {
+                && !wayback_settings.includes("comments")
+                && !flags.includes("use_community_for_comments")) {
                     let comments = saved_channel_comments[video.id]
                     let count = 0;
                     comments.forEach(comment => {
@@ -1694,6 +1725,11 @@ module.exports = {
                     
                     code = code.replace(`<!--yt2009_comments-->`, comments_html)
                     code = code.replace(`yt2009_channel_comment_count`, count)
+                } else if(flags.includes("use_community_for_comments")) {
+                    code = code.replace(
+                        `<!--yt2009_comments-->`,
+                        `<div id="yt2009-community-comments-fill-mark"></div>`
+                    )
                 } else if(!wayback_settings.includes("comments")) {
                     code = code.replace(
                         `<!--yt2009_no_comments-->`,
@@ -1770,6 +1806,9 @@ module.exports = {
                         flashUrl += `&iurl=http://i.ytimg.com/vi/${video.id}/hqdefault.jpg`
                         flashUrl += `&BASE_YT_URL=http://${config.ip}:${config.port}/`;
                     }
+                    if(flags.includes("exp_sabr")) {
+                        flashUrl += "&sabr=1"
+                    }
                     code = code.replace(
                         "<!--yt2009_player-->",
                         templates.flashObject(flashUrl)
@@ -1845,7 +1884,7 @@ module.exports = {
         =======
         */
         let returnNoLang = req.headers.cookie.includes("lang=") || req.query.hl || false
-        code = require("./yt2009loginsimulate")(flags, code, returnNoLang)
+        code = require("./yt2009loginsimulate")(req, code, returnNoLang)
 
         /*
         =======
@@ -1896,7 +1935,7 @@ module.exports = {
         }
         for(let z in customPchelperProperties) {
             let leadin = pchelperSetupDelimiter + " " + z + ": "
-            if(clearDescription.includes(leadin)) {
+            if(clearDescription && clearDescription.includes(leadin)) {
                 let rest = clearDescription.split(leadin)[1]
                 clearDescription = clearDescription.replace(
                     leadin + rest, ""
@@ -2020,12 +2059,12 @@ module.exports = {
         */
         let all_scrollbox_playlists_html = templates.allScrollboxPlaylistHead
         let playlists_scrollbox_html = templates.playlistScrollboxHead
-        let savedPlaylists = n_impl_yt2009channelcache.read("playlist")[data.id]
+        let savedPlaylists = n_impl_yt2009channelcache.read("playlist", data.id)
         if(savedPlaylists && savedPlaylists.length > 0) {
-            let playlists = n_impl_yt2009channelcache.read("playlist")[data.id]
+            let playlists = savedPlaylists
 
             // "all" scrollbox playlists
-            JSON.parse(JSON.stringify(playlists)).splice(0, 5).forEach(playlist => {
+            playlists.slice(0, 5).forEach(playlist => {
                 all_scrollbox_playlists_html += templates.playnavPlaylist(
                     playlist, req.protocol, true
                 )
@@ -2037,7 +2076,7 @@ module.exports = {
             )
 
             // playlists scrollbox
-            JSON.parse(JSON.stringify(playlists)).forEach(playlist => {
+            playlists.forEach(playlist => {
                 if(playlist.name == "Favorites") {
                     code = code.replace(`yt2009_favorites_remove_end-->`, "")
                     code = code.replace(
@@ -2499,22 +2538,25 @@ module.exports = {
                 }).then(r => {
                     if(r.status !== 404) {
                         r.buffer().then(buffer => {
-                            fs.writeFileSync(fname, buffer)
-                            channelAvatar = oldChannelIconPath
-                            setChannelIcon()
-                            markAsDone()
+                            fs.writeFile(fname, buffer, () => {
+                                channelAvatar = oldChannelIconPath
+                                setChannelIcon()
+                                markAsDone()
+                            })
                         })
                     } else {
                         // no old icon, use current
-                        fs.writeFileSync(fname, "")
-                        setChannelIcon()
-                        markAsDone()
+                        fs.writeFile(fname, "", () => {
+                            setChannelIcon()
+                            markAsDone()
+                        })
                     }
                 }).catch(e => {
                     // error pulling old icon, use current
-                    fs.writeFileSync(fname, "")
-                    setChannelIcon()
-                    markAsDone()
+                    fs.writeFile(fname, "", () => {
+                        setChannelIcon()
+                        markAsDone()
+                    })
                 })
             }
         }
@@ -2531,10 +2573,15 @@ module.exports = {
         // wait for dominant color complete
         let dominantColor = []
         function waitDominantColor(callback) {
+            let polls = 0;
             let z = setInterval(() => {
-                let utd = n_impl_yt2009channelcache.read("main")[data.id]
-                if(utd.dominant_color) {
+                polls++;
+                let utd = n_impl_yt2009channelcache.read("main", data.id)
+                if(utd && utd.dominant_color) {
                     dominantColor = utd.dominant_color;
+                    clearInterval(z)
+                    callback()
+                } else if(polls >= 100) {
                     clearInterval(z)
                     callback()
                 }
@@ -2542,9 +2589,39 @@ module.exports = {
         }
 
         // wait for legacy img tryout complete
+        function setDefaults() {
+            code = code.split(`yt2009_main_bg`).join(
+                yt2009utils.createRgb([200, 200, 200])
+            )
+            code = code.split(`yt2009_innerbox_main_bg`).join(
+                yt2009utils.createRgb([200, 200, 200])
+            )
+            code = code.split(`yt2009_darker_bg`).join(
+                yt2009utils.createRgb([135, 135, 135])
+            )
+            code = code.split("yt2009_text_color").join("black")
+            code = code.split("yt2009_title_text_color").join("black")
+            code = code.split("yt2009_wrapper_title_text_color").join("black")
+            code = code.split("yt2009_link_color").join("black")
+            code = code.split("yt2009_black").join("icon_black")
+            ac()
+        }
         if(!flags.includes("disable_old_banners")) {
+            let polls = 0;
             let y = setInterval(() => {
-                let utd = n_impl_yt2009channelcache.read("main")[data.id]
+                polls++;
+                if(polls >= 100) {
+                    setDefaults()
+                    clearInterval(y)
+                    return;
+                }
+                let utd = n_impl_yt2009channelcache.read("main", data.id)
+
+                if(!utd) {
+                    setDefaults()
+                    clearInterval(y)
+                    return;
+                }
 
                 if(!utd.oldTryoutComplete) return;
 
@@ -2579,21 +2656,7 @@ module.exports = {
                         applyColor(dominantColor)
                     })
                 } else {
-                    code = code.split(`yt2009_main_bg`).join(
-                        yt2009utils.createRgb([200, 200, 200])
-                    )
-                    code = code.split(`yt2009_innerbox_main_bg`).join(
-                        yt2009utils.createRgb([200, 200, 200])
-                    )
-                    code = code.split(`yt2009_darker_bg`).join(
-                        yt2009utils.createRgb([135, 135, 135])
-                    )
-                    code = code.split("yt2009_text_color").join("black")
-                    code = code.split("yt2009_title_text_color").join("black")
-                    code = code.split("yt2009_wrapper_title_text_color").join("black")
-                    code = code.split("yt2009_link_color").join("black")
-                    code = code.split("yt2009_black").join("icon_black")
-                    ac()
+                    setDefaults()
                 }
             }, 100)
         } else {
@@ -2610,21 +2673,7 @@ module.exports = {
                     applyColor(dominantColor)
                 })
             } else {
-                code = code.split(`yt2009_main_bg`).join(
-                    yt2009utils.createRgb([200, 200, 200])
-                )
-                code = code.split(`yt2009_innerbox_main_bg`).join(
-                    yt2009utils.createRgb([200, 200, 200])
-                )
-                code = code.split(`yt2009_darker_bg`).join(
-                    yt2009utils.createRgb([135, 135, 135])
-                )
-                code = code.split("yt2009_text_color").join("black")
-                code = code.split("yt2009_title_text_color").join("black")
-                code = code.split("yt2009_wrapper_title_text_color").join("black")
-                code = code.split("yt2009_link_color").join("black")
-                code = code.split("yt2009_black").join("icon_black")
-                ac()
+                setDefaults()
             }
         }
 
@@ -2737,9 +2786,7 @@ module.exports = {
         // add video count to user caches without them
         userid_cache.read(url, (id) => {
             // clean fetch the channel
-            fetch(`https://www.youtube.com/youtubei/v1/browse?key=${
-                yt2009html.get_api_key()
-            }`, {
+            fetch(`${hostname}/youtubei/v1/browse`, {
                 "headers": yt2009constants.headers,
                 "referrer": "https://www.youtube.com/",
                 "referrerPolicy": "strict-origin-when-cross-origin",
@@ -2774,12 +2821,11 @@ module.exports = {
                     }
                     catch(error) {} 
                 }
-                if(n_impl_yt2009channelcache.read("main")[id]
-                && !n_impl_yt2009channelcache.read("main")[id].videoCount
+                let vcEntry = n_impl_yt2009channelcache.read("main", id)
+                if(vcEntry
+                && !vcEntry.videoCount
                 && videoCount.length !== 0) {
-                    let newCache = JSON.parse(
-                        JSON.stringify(n_impl_yt2009channelcache.read("main")[id])
-                    )
+                    let newCache = Object.assign({}, vcEntry)
                     newCache.videoCount = videoCount
                     n_impl_yt2009channelcache.write("main", id, newCache)
                 }
@@ -2817,21 +2863,18 @@ module.exports = {
                 compare()
             } else {
                 // try to get handle from cache
-                if((n_impl_yt2009channelcache.read("main")[url]
-                &&  n_impl_yt2009channelcache.read("main")[url].handle)
-                || (n_impl_yt2009channelcache.read("main")[userId]
-                &&  n_impl_yt2009channelcache.read("main")[userId].handle)) {
-                    let cache = n_impl_yt2009channelcache.read("main")
-                    cache = cache[url] || cache[userId]
+                let urlEntry = n_impl_yt2009channelcache.read("main", url)
+                let userEntry = n_impl_yt2009channelcache.read("main", userId)
+                if((urlEntry && urlEntry.handle)
+                || (userEntry && userEntry.handle)) {
+                    let cache = urlEntry || userEntry
                     userHandle = cache.handle.replace("@", "")
                     compare()
                     return;
                 }
                 // clean fetch for handle
                 else {
-                    fetch(`https://www.youtube.com/youtubei/v1/browse?key=${
-                        yt2009html.get_api_key()
-                    }`, {
+                    fetch(`${hostname}/youtubei/v1/browse`, {
                         "headers": yt2009constants.headers,
                         "referrer": "https://www.youtube.com/",
                         "referrerPolicy": "strict-origin-when-cross-origin",
@@ -2913,10 +2956,117 @@ module.exports = {
             chip.forEach(video => {
                 if(video.richItemRenderer || video.gridVideoRenderer) {
                     video = (video.richItemRenderer || video.gridVideoRenderer)
-                            .content.videoRenderer
-
-                     let badges = []
-                     if(video.badges) {
+                            .content
+                            
+                    if(video && video.videoRenderer) {
+                        video = video.videoRenderer
+                    } else if(video && video.lockupViewModel) {
+                        video = video.lockupViewModel
+                        let id = video.contentId
+                        let time = "00:00"
+                        let badges = []
+                        try {
+                            let ovs = video.contentImage.thumbnailViewModel
+                                           .overlays;
+                            ovs.forEach(o => {
+                                if(o.thumbnailBottomOverlayViewModel) {
+                                    o = o.thumbnailBottomOverlayViewModel
+                                         .badges
+                                    o.forEach(badge => {
+                                        badge = badge.thumbnailBadgeViewModel
+                                        badges.push([
+                                            badge.badgeStyle, badge.text
+                                        ])
+                                    })
+                                }
+                            })
+                            badges.forEach(b => {
+                                if(b[1].includes(":")) {
+                                    try {
+                                        let t = yt2009utils.time_to_seconds(
+                                            b[1]
+                                        )
+                                        if(!isNaN(t)
+                                        && typeof(t) == "number") {
+                                            time = b[1];
+                                        }
+                                    }
+                                    catch(error) {}
+                                }
+                            })
+                        }
+                        catch(error) {console.log(error)}
+                        try {
+                            video = video.metadata.lockupMetadataViewModel
+                            let title = video.title.content
+                            let views = "0 views"
+                            let upload = "?"
+                            let md = []
+                            let mt = []
+                            try {
+                                md = video.metadata.contentMetadataViewModel
+                                          .metadataRows
+                                md.forEach(r => {
+                                    try {
+                                        r.metadataParts.forEach(p => {
+                                            if(p.text) {
+                                                mt.push(p.text.content)
+                                            }
+                                        })
+                                    }
+                                    catch(error) {}
+                                    if(r.badges) {
+                                        try {
+                                            r.badges.forEach(b => {
+                                                if(b.badgeViewModel) {
+                                                    b = b.badgeViewModel;
+                                                    badges.push(b.badgeStyle)
+                                                }
+                                            })
+                                        }
+                                        catch(error) {console.log(error)}
+                                    }
+                                })
+                            }
+                            catch(error) {}
+                            mt.forEach(text => {
+                                if(text && text.includes(" ago")) {
+                                    upload = yt2009utils.backportDate(text);
+                                } else if((text && text.includes("views"))
+                                || text) {
+                                    views = yt2009utils.countBreakup(
+                                        yt2009utils.approxSubcount(
+                                            text.split(" ")[0]
+                                        )
+                                    ) + " views"
+                                }
+                            })
+                            
+                            let videoElement = {
+                                "id": id,
+                                "badges": badges,
+                                "length": time,
+                                "thumbnail": "http://i.ytimg.com/vi/"
+                                           + id + "/hqdefault.jpg",
+                                "upload": upload,
+                                "views": views,
+                                "title": title
+                            }
+                            if(badges.filter(s => {
+                                return s[0] == "THUMBNAIL_OVERLAY_BADGE_STYLE_LIVE"
+                            })[0]) {
+                                videoElement.isLive = true;
+                                videoElement.views = "";
+                            }
+                            videos.push(videoElement)
+                        }
+                        catch(error) {console.log(error)}
+                        return;
+                    } else {
+                        return;
+                    }
+                    let badges = []
+                    if(video.badges) {
                         try {
                             video.badges.forEach(badge => {
                                 if(badge.metadataBadgeRenderer) {
@@ -2955,25 +3105,48 @@ module.exports = {
                 }
             })
             
-            callback(videos)
+            let videoIds = videos.map(s => {
+                return s.id
+            }).filter(s => {return s})
+            if(config.data_api_key) {
+                yt2009utils.dataApiBulk(videoIds, ["title", "viewCount"],
+                (data) => {
+                    videos = videos.map(s => {
+                        if(s && s.id
+                        && data[s.id]
+                        && data[s.id].viewCount
+                        && data[s.id].title
+                        && !s.isLive) {
+                            s.views = yt2009utils.countBreakup(
+                                parseInt(data[s.id].viewCount)
+                            ) + " views"
+                            s.title = data[s.id].title
+                        }
+                        return s;
+                    })
+                    callback(videos)
+                })
+            } else {
+                callback(videos)
+            }
         }
 
         let chip = ""
         if(chipParam.startsWith("DIRECT:")) {
             chip = chipParam.replace("DIRECT:", "")
         } else {
-            const popularVids = require("./proto/popularVidsChip_pb")
-            let vidsContinuation = new popularVids.vidsChip()
-            let msg = new popularVids.vidsChip.nestedMsg1()
-            msg.setChannelid(channelId)
-            msg.setChipparam(chipParam)
-            vidsContinuation.addMsg(msg)
+            const browseNavigation = require("./proto/browse_navigation_pb")
+            let vidsContinuation = new browseNavigation.root()
+            let msg = new browseNavigation.root.browseNavigation()
+            msg.setBrowseid(channelId)
+            msg.setParams(chipParam)
+            vidsContinuation.setMsg(msg)
             chip = encodeURIComponent(Buffer.from(
                 vidsContinuation.serializeBinary()
             ).toString("base64"))
         }
         
-        fetch(`https://www.youtube.com/youtubei/v1/browse?prettyPrint=false`, {
+        fetch(`${hostname}/youtubei/v1/browse?prettyPrint=false`, {
             "headers": yt2009constants.headers,
             "referrer": "https://www.youtube.com/",
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -2984,25 +3157,40 @@ module.exports = {
             "method": "POST",
             "mode": "cors"
         }).then(r => {r.json().then(r => {
+            if(r.continuationContents
+            && r.continuationContents.richGridContinuation
+            && r.continuationContents.richGridContinuation.contents) {
+                createVideosFromChip(
+                    r.continuationContents.richGridContinuation.contents
+                )
+                return;
+            }
             if(!r.onResponseReceivedActions) {
                 createVideosFromChip([])
                 return;
             }
+            let createdVideos = false;
             r.onResponseReceivedActions.forEach(action => {
                 if(action.reloadContinuationItemsCommand
-                && action.reloadContinuationItemsCommand.slot
-                == "RELOAD_CONTINUATION_SLOT_BODY") {
+                && (action.reloadContinuationItemsCommand.slot
+                == "RELOAD_CONTINUATION_SLOT_BODY"
+                && action.reloadContinuationItemsCommand.continuationItems
+                && action.reloadContinuationItemsCommand.continuationItems[0]
+                && action.reloadContinuationItemsCommand.continuationItems[0].richItemRenderer)) {
                     createVideosFromChip(
                         action.reloadContinuationItemsCommand
                               .continuationItems
                     )
+                    createdVideos = true;
                 } else if(action.appendContinuationItemsAction) {
                     createVideosFromChip(
                         action.appendContinuationItemsAction
                               .continuationItems
                     )
+                    createdVideos = true;
                 }
             })
+            if(!createdVideos) {createVideosFromChip([])}
         })})
     },
 
@@ -3056,12 +3244,13 @@ module.exports = {
                 }).then(r => {
                     if(r.status !== 404) {
                         r.buffer().then(buffer => {
-                            fs.writeFileSync(bgfile, buffer)
-                            data.oldBackgroundFile = bgfile
-                            if(devTimings) {
-                                console.log(`old bg downloaded`)
-                            }
-                            mc()
+                            fs.writeFile(bgfile, buffer, () => {
+                                data.oldBackgroundFile = bgfile
+                                if(devTimings) {
+                                    console.log(`old bg downloaded`)
+                                }
+                                mc()
+                            })
                         })
                     } else {
                         bgsTryIndex++
@@ -3112,14 +3301,15 @@ module.exports = {
                 if(r.status !== 404) {
                     // old banner exists, save
                     r.buffer().then(buffer => {
-                        fs.writeFileSync(b, buffer)
-                        data.oldBannerFile = b;
-                        
-                        mc()
+                        fs.writeFile(b, buffer, () => {
+                            data.oldBannerFile = b;
+                            
+                            mc()
 
-                        if(devTimings) {
-                            console.log(`old banner downloaded`)
-                        }
+                            if(devTimings) {
+                                console.log(`old banner downloaded`)
+                            }
+                        })
                     })
                 } else {
                     mc()
@@ -3138,7 +3328,7 @@ module.exports = {
     
     "aboutChannel": function(cId, callback) {
         let metadata = {}
-        fetch(`https://www.youtube.com/youtubei/v1/browse`, {
+        fetch(`${hostname}/youtubei/v1/browse`, {
             "headers": yt2009constants.headers,
             "referrer": "https://www.youtube.com/",
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -3183,14 +3373,14 @@ module.exports = {
     },
 
     "subCount": function(cId, callback) {
-        if(n_impl_yt2009channelcache.read("main")[cId]
-        && n_impl_yt2009channelcache.read("main")[cId].properties
-        && n_impl_yt2009channelcache.read("main")[cId].properties.subscribers) {
-            let subc = n_impl_yt2009channelcache.read("main")[cId]
-                       .properties.subscribers;
+        let subEntry = n_impl_yt2009channelcache.read("main", cId)
+        if(subEntry
+        && subEntry.properties
+        && subEntry.properties.subscribers) {
+            let subc = subEntry.properties.subscribers;
             callback(yt2009utils.approxSubcount(subc.split(" ")[0]))
         } else {
-            fetch(`https://www.youtube.com/youtubei/v1/browse`, {
+            fetch(`${hostname}/youtubei/v1/browse`, {
                 "headers": yt2009constants.headers,
                 "referrer": "https://www.youtube.com/",
                 "referrerPolicy": "strict-origin-when-cross-origin",
@@ -3229,7 +3419,7 @@ module.exports = {
                     successful = true;
                     //console.log("early reported done")
                     clearInterval(x)
-                    callback(n_impl_yt2009channelcache.read("main")[id])
+                    callback(n_impl_yt2009channelcache.read("main", id))
                 }
             }, 100)
             // timeout after 5s
@@ -3240,10 +3430,10 @@ module.exports = {
                     callback(false)
                 }
             }, 5000)
-        } else if(n_impl_yt2009channelcache.read("main")[id]) {
+        } else if(n_impl_yt2009channelcache.read("main", id)) {
             // already done, callback as is
             //console.log("called when done")
-            callback(n_impl_yt2009channelcache.read("main")[id])
+            callback(n_impl_yt2009channelcache.read("main", id))
         } else {
             // ??
             //console.log("uncalled?")
@@ -3306,7 +3496,7 @@ module.exports = {
             res.sendStatus(400)
             return;
         }
-        fetch(`https://www.youtube.com/youtubei/v1/browse`, {
+        fetch(`${hostname}/youtubei/v1/browse`, {
             "headers": yt2009constants.headers,
             "referrer": "https://www.youtube.com/",
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -3343,5 +3533,153 @@ module.exports = {
                 return;
             }
         })})
+    },
+
+    "getCommunityTab": function(channelId, sort, callback) {
+        // this pulls the "Community" tab - the one users can post on
+        // and NOT backstage/"posts"
+
+        // create request params
+        let c = new communityRequest.root()
+        let contents = new communityRequest.root.container()
+        let run = new communityRequest.runs()
+        switch(sort) {
+            case "mostPopular": {
+                run.setText("CgYIAhABEAISAQE%3D")
+                break;
+            }
+            case "creator": {
+                run.setText("CgYIAhABEAMSAQI%3D")
+                break;
+            }
+            case "newest":
+            default: {
+                run.setText("CgYIAhABEAISAQI%3D")
+                break;
+            }
+        }
+        contents.setParam(run)
+        contents.setBrowseid(channelId)
+        c.setContain(contents)
+        c = yt2009utils.base64toUrl(
+            Buffer.from(c.serializeBinary()).toString("base64")
+        )
+
+        // pull
+        fetch(`${hostname}/youtubei/v1/browse?fields=contents`, {
+            "headers": yt2009constants.headers,
+            "referrer": "https://www.youtube.com/",
+            "referrerPolicy": "strict-origin-when-cross-origin",
+            "body": JSON.stringify({
+                "context": yt2009constants.cached_innertube_context,
+                "browseId": "FEcommunity_page",
+                "params": c
+            }),
+            "method": "POST",
+            "mode": "cors"
+        }).then(r => {r.json().then(r => {
+            try {
+                let wrap = r.contents.twoColumnBrowseResultsRenderer.tabs[0]
+                            .tabRenderer.content.sectionListRenderer
+                            .contents
+                wrap = wrap.map(s => {
+                    if(s.itemSectionRenderer) {
+                        s = s.itemSectionRenderer.contents[0]
+                    }
+                    return s;
+                })
+                let items = yt2009utils.parseBackstageCont({
+                    "continuationContents": {
+                        "itemSectionContinuation": {"contents": wrap}
+                    }
+                }, true)
+                callback(items)
+            }
+            catch(error) {
+                callback(false)
+                return;
+            }
+        })})
+    },
+
+    "communityTabRoot": function(req, res) {
+        if(!yt2009utils.isAuthorized(req)) {
+            res.sendStatus(401)
+            return;
+        }
+        function useStandardSource() {
+            let commentsHTML = ""
+            yt2009html.get_video_comments(req.query.video, (cmts) => {
+                cmts = cmts.filter(s => {
+                    return s && s.content && !s.content.includes("video")
+                })
+                res.set("x-yt2009-comment-count", cmts.length)
+                cmts.forEach(c => {
+                    commentsHTML += templates.channelComment(
+                        c.authorUrl,
+                        "/avatar_wait?av=" + encodeURIComponent(yt2009utils.saveAvatar(c.authorAvatar)),
+                        yt2009utils.xss(c.authorName),
+                        c.time,
+                        yt2009utils.xss(c.content).split("\n").join("<br>")
+                    )
+                })
+                if(cmts.length == 0) {
+                    commentsHTML = `<div class="alignC">There are no comments for this user.</div>`
+                }
+                res.send(commentsHTML)
+            })
+        }
+        let useFmode = (
+            req.headers.cookie
+         && (req.headers.cookie.indexOf("f_mode=on")!==-1)
+        )
+        let channel = req.query.channel
+        let sort = req.query.sort || "newest"
+        let video = req.query.video
+        if(!channel || !channel.startsWith("UC")
+        || !video || video.length !== 11) {
+            res.sendStatus(400)
+            return;
+        }
+        let responseHTML = ""
+        this.getCommunityTab(channel, sort, (data) => {
+            if(req.query.format == "raw") {
+                res.send(data)
+                return;
+            }
+            if(!data || data.length == 0) {
+                // fallback to standard video comments if no community
+                useStandardSource()
+                return;
+            }
+            res.set("x-yt2009-comment-count", data.length)
+            data.forEach(comment => {
+                let c = comment.text.split("\n").join("<br>")
+                let imagesHTML = `<div class="image-expo">`
+                if(comment.attachments && comment.attachments.length >= 1) {
+                    comment.attachments.forEach(a => {
+                        let u = a.imageAttachmentSmall
+                        let url = !useFmode
+                            ? `/avatar_wait?av=${encodeURIComponent(u)}`
+                            : `/fmodecomunitab?i=${yt2009utils.fmodeComunitab.assign(u)}`
+                        imagesHTML += templates.bareFeedImage(url)
+                    })
+                }
+                let avatar = "/avatar_wait?av=" + encodeURIComponent(
+                    comment.authorAvatar
+                 || "/assets/site-assets/default-centered.png"
+                )
+                imagesHTML += `</div>`
+                c += imagesHTML;
+                responseHTML += templates.channelComment(
+                    comment.authorUrl,
+                    avatar,
+                    comment.authorText,
+                    comment.time,
+                    c
+                )
+            })
+            res.send(responseHTML)
+        })
     }
 }

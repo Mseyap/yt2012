@@ -1,27 +1,33 @@
 var languageData_EN = {
     "tooltips": {
-		"watch-allow-clientside-ryd": "doesn't wait for return youtube dislike API if it takes longer than usual to send a rating.",
         "watch-annotation-gradients": "shows previously seen gradients on annotations in html5.",
+        "watch-comments-attachments-enable": "enable picture attachments in comments. (2026-10)",
         "watch-comments-remove-future": "show old comments on a video",
         "watch-default-avatar": "default 2009 avatar instead of the current creator's avatar",
         "watch-distill-description": "&quot;distills&quot; a description from signs of new descriptions while keeping the original text",
         "watch-distill-tags": "&quot;distills&quot; the video's tags for more accuracy",
+        "watch-enable-comment-avatars": "shows avatars of people commenting on videos",
         "watch-enable-stats-countback": "dials back counters on the Statistics & Data tab for old videos.",
 		"watch-exp-sabr-enable-superresolution": "enables watching superresolutions on videos that have them.",
         "watch-exclude-cs": "hides comments you post from /comment_search",
         "watch-exp-related": "shows only old related videos based on the tags of the currently watched video",
         "watch-exp-sabr": "uses SABR technology for playback. faster starts but requires better hardware.",
         "watch-exp-sabr-audiotracks": "enables switching of audio tracks while watching the video using SABR.",
+        "watch-exp-turbocharge": "exp_turbocharge load times :) . best used with no \"old\" experience flags",
+        "watch-exp-turbocharge-sabr-hfr": "better quality selection when sabr + exp_turbocharge combo is used.",
         "watch-fake-upload-date": "fake 2009 upload year",
         "watch-hd-1080": "HD button in player will load 1080p instead of 720p",
         "watch-homepage-contribute": "videos watched by you will be visible on /videos and a 'Videos being watched now' section on the homepage.",
+        "watch-html5-transcript": "shows a Transcript button when HTML5 player is used and the video has captions.",
         "watch-old-banners": "uses old channel banners without wayback_features if possible",
         "watch-old-match-exp-rel": "uses the date set for only_old as cutoff for exp_related.",
         "watch-realistic-view-count": "more realistic for 2009 view count and rating count",
         "watch-remove-username-space": "removes spaces from usernames",
+        "watch-sabr-codec-pref": "sets a codec preference list for html5 sabr. to be used with watch_modern_features.",
         "watch-share-behavior": "sets how the Share section should work",
         "watch-turn-down-lights": "shows a button to turn down the lights. was available for some videos in 2009.",
         "watch-username-asciify": "remove special characters from usernames",
+        "watch-use-storyboards": "adds seek thumbnails (2009 flash and html5)",
         "watch-watch-modern-features": "backport new youtube features to yt2009",
         "watch-wayback-features": "use Wayback Machine data for yt2009",
         "watch-yt-redir": "redirect youtube.com links in descriptions to yt2009",
@@ -45,14 +51,16 @@ var languageData_EN = {
         "channel-only-old": "will only show videos uploaded in the specified date range on channels (default before 2010-04-01)",
         "channel-realistic-view-count": "more realistic for 2009 view counts",
         "channel-remove-username-space": "removes spaces from usernames",
+        "channel-show-times": "shows time durations of videos",
         "channel-username-asciify": "remove special characters from usernames",
+        "channel-use-community-for-comments": "uses the Community tab as channel comments. use without only_old and wayback_features",
         "channel-wayback-features": "use Wayback Machine data for yt2009",
 
-        "mainpage-disable-fallback": "hides fallback mode warning",
         "mainpage-new-recommended": "will show new videos on the recommended section",
         "mainpage-realistic-view-count": "more realistic for 2009 view counts",
         "mainpage-remove-username-space": "removes spaces from usernames",
         "mainpage-username-asciify": "remove special characters from usernames",
+        "mainpage-use-hype-for-homepage": "uses current HYPED videos for homepage. location of videos to show can then be changed on the site footer.",
 
         "global-adaptive-old": "automatically sets only_old to the current day and month in the past. requires only_old enabled.",
         "global-always-annotations": "automatically enables annotations for videos",
@@ -69,7 +77,9 @@ var languageData_EN = {
         "global-annotation-redirect": "redirects all youtube.com links within annotations to yt2009",
         "global-shows-tab": "shows a Shows tab (only for demo, doesn't actually work)",
         "global-thumbnail-proxy": "routes thumbnails through yt2009 to fix them on networks that might block youtube.",
-        "global-unasciify-login": "disables removing non-ascii characters from login names. will still be asciified in sync."
+        "global-unasciify-login": "disables removing non-ascii characters from login names. will still be asciified in sync.",
+        "global-video-filter": "don't show videos matching specific criteria",
+        "global-videochannel-filter": "don't show videos from specific channels"
     },
 
     "elements": {
@@ -135,8 +145,35 @@ var languageData_EN = {
         "#hpr_notice": "homepage_recommended is located in the Add/Remove Modules section on the homepage.",
         "#leg_annot_notice": "annotation_gradients is not accurate to its flash counterpart.<br>it was added as the previous html5 annotations' implementation had them.",
 
+        "#flag-preset-header": "flag presets",
+        "#flag-preset-intro": "if you don't know what flags you should pick, you can use one of the presets here.",
+        "#focus-new-preset-description": "show new data where possible",
+        "#daily-preset-description": "new data + faster page loads",
+        "#oldvids-preset-description": "only show old videos, show dialed-back stats for an &quot;old&quot; experience, old comments",
+        "#wayback-preset-description": "oldvids + wayback machine data where possible",
+
         "#toggle-f-ref": "(click here for flash player settings)",
-        "#pchelper-ref": "(or click here for pchelper-related settings)"
+        "#pchelper-ref": "(or click here for pchelper-related settings)",
+
+        "#global-video-filter-expander": "(value format)",
+        "#global-videochannel-filter-expander": "(value format)",
+
+        "#global-video-filter-expander-content": "you can type video IDs (11 characters) or phrases in titles to be filtered out. to put multiple values, separate them with <code>|</code>.<br>\
+        e.g. <code>xat1GVnl8-k|official video</code> - will hide the video with the ID <code>xat1GVnl8-k</code> and all others with the words <code>official video</code> in their title.<br>\
+        title terms are case-insensitive. matching videos <b>won't</b> be blocked entirely from access - they just won't show in places like the related videos feed.",
+        "#global-videochannel-filter-expander-content": "you can paste channel IDs (24-characters, starting with \"UC\") or channels' names. to put multiple values, separate them with <code>|</code>.<br>\
+        e.g. <code>UC5g1Solgg1Cnow3PwteNuJA|channel</code> - will hide videos from the channel <code>UC5g1Solgg1Cnow3PwteNuJA</code> and the ones with the word <code>channel</code> in the creators' name.<br>\
+        name terms are case-insensitive. matching channels and videos <b>won't</b> be blocked entirely from access.",
+
+        "#watch-cmt-avatars-content-expander": "enable_comment_avatars modes:<br>\
+        - 1 - a 15x15 picture will be shown next to the author's username<br>\
+        - 2 - a 24x24 picture will be shown to the right of the comment, below the rating buttons.<br>\
+        type <b>only a number</b> into the field to change the mode. default: 1.",
+
+        "#watch-sabr-codec-expander": "(possible values)",
+        "#watch-sabr-codec-pref-expander": "possible values (and the default order): vp8,h264,vp9,av1<br>\
+        put the codec names followed by commas, with no spaces between them. removing a codec will cause it to not be used at all.<br>\
+        if none of the picked codecs are available, the playback will start with the default order."
     },
 
     "placeholders": {
@@ -164,7 +201,7 @@ function setEnglish() {
     // set element text
     var elements = languageData_EN.elements;
     for(var element in elements) {
-        document.getElementById(element.replace("#", "")).innerHTML = elements[element]
+        try{document.getElementById(element.replace("#", "")).innerHTML = elements[element]}catch(error){}
     }
 
     // set placeholder texts
@@ -173,8 +210,28 @@ function setEnglish() {
         document.getElementById(element).setAttribute("placeholder", placeholders[element])
     }
 
+    // remember preference
+    document.cookie = "flag_lang=en; Path=/; expires=Fri, 31 Dec 2066 23:59:59 GMT"
+
     updateDescriptions()
+}
+
+function backPolish() {
+    document.cookie = "flag_lang=p; Path=/; expires=Fri, 31 Dec 2008 23:59:59 GMT"
+    location.reload()
 }
 
 
 document.getElementById("lang-en").checked = false;
+
+if(document.cookie
+&& document.cookie.indexOf("flag_lang=") !== -1) {
+    var lang = document.cookie.split("flag_lang=")[1].split(";")[0]
+    switch(lang) {
+        case "en": {
+            document.getElementById("lang-en").checked = true;
+            setEnglish()
+            break;
+        }
+    }
+}

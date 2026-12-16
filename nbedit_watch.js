@@ -93,13 +93,18 @@ $("#watch-video-details-toggle-more").addEventListener("click", function() {
 }, false)
 
 // more comments
-function onWatchCommentsShowMore() {
+function onWatchCommentsShowMore(extras) {
     $("#watch-comments-show-more-td").style.display = "none"
     var nextPage = parseInt($(".comments-container").getAttribute("data-page")) + 1
     var continuationToken = $(".comments-container").getAttribute("data-continuation-token")
     // request
     var r = new XMLHttpRequest();
-    r.open("GET", "/get_more_comments")
+    var url = ["/get_more_comments"]
+    if(extras && extras.source == "reload") {
+        url.push("?mode=reload")
+    }
+    url = url.join("")
+    r.open("GET", url)
     if(continuationToken
     && continuationToken !== "yt2009_comments_continuation_token") {
         r.setRequestHeader(
@@ -114,6 +119,9 @@ function onWatchCommentsShowMore() {
     }
     r.setRequestHeader("url_flags", location.href)
     r.setRequestHeader("source", location.href)
+    if(extras && extras.source == "reload") {
+        r.setRequestHeader("priority", "u=7")
+    }
     r.send(null)
     r.addEventListener("load", function(e) {
         $("#watch-comments-show-more-td").style.display = "block"
@@ -128,6 +136,12 @@ function onWatchCommentsShowMore() {
                 "data-continuation-token",
                 r.responseText.split(";yt_continuation=")[1]
             )
+            if(!r.responseText.split(";yt_continuation=")[1]) {
+                var showMore = document.getElementById("watch-comments-show-more-td")
+                if(showMore) {
+                    showMore.style.display = "none"
+                }
+            }
         }
         catch(error) {}
         // calc comment count + add page indicator
@@ -135,11 +149,18 @@ function onWatchCommentsShowMore() {
                          + r.responseText.split("watch-comment-entry").length - 1
         $("#watch-comment-count").innerHTML = commentCount
         $(".comments-container").setAttribute("data-page", nextPage)
+        // extend likecount if necessary
+        if(r.getResponseHeader("x-yt2009-extend-likecount")
+        && (!document.body.className
+        || document.body.className.indexOf("extended-comment-likecount") == -1)) {
+            document.body.className += " extended-comment-likecount"
+        }
     }, false)
 }
 
 // comment replies
-function loadReplies(continuation, button, commentId) {
+function loadReplies(continuation, button, commentId, collapseButtonText) {
+    var originalText = button.innerHTML
     button.innerHTML = "&raquo; ..."
     var r = new XMLHttpRequest();
     r.open("GET", "/comment_get_replies")
@@ -156,7 +177,24 @@ function loadReplies(continuation, button, commentId) {
     r.addEventListener("load", function(e) {
         var z = document.getElementById("yt2009-reply-holder-" + commentId)
         setTimeout(function() {
-            button.parentNode.removeChild(button)
+            if(!collapseButtonText) {
+                button.parentNode.removeChild(button)
+            } else {
+                var hideText = "« " + (collapseButtonText || "Hide")
+                button.setAttribute("onclick", "")
+                button.innerHTML = hideText
+                button.onclick = function() {
+                    if(!z.style.display || z.style.display !== "none") {
+                        z.style.display = "none"
+                        button.innerHTML = originalText;
+                    } else {
+                        z.style.display = "block"
+                        button.innerHTML = hideText
+                    }
+                    
+                }
+            }
+            
             z.innerHTML += r.responseText
         }, 50)
     }, false)
@@ -186,11 +224,17 @@ function toggleExpander(element) {
 function toggleCommentsExpander(element) {
     var expander = element.parentNode.querySelector(".yt-uix-expander-body")
     if(element.className.indexOf("yt-uix-expander-collapsed") !== -1) {
-        element.className = "yt-uix-expander-head"
-        expander.className = "yt-uix-expander-body"
+        setTimeout(function() {
+            if(window.commentDeexpandCanceled) return;
+            element.className = "yt-uix-expander-head"
+            expander.className = "yt-uix-expander-body"
+        }, 10)
     } else {
-        element.className = "yt-uix-expander-head yt-uix-expander-collapsed"
-        expander.className = "yt-uix-expander-body hid"
+        setTimeout(function() {
+            if(window.commentDeexpandCanceled) return;
+            element.className = "yt-uix-expander-head yt-uix-expander-collapsed"
+            expander.className = "yt-uix-expander-body hid"
+        }, 10)
     }
 }
 
@@ -215,7 +259,11 @@ function toggleQuicklistExpander(element) {
 }
 
 // append to history
-if(useLocalStorage) {
+var pchelperHistory = (
+    document.cookie
+ && document.cookie.indexOf("use_yt_history") !== -1
+)
+if(useLocalStorage && !pchelperHistory) {
     // localstorage
     var currentId = $(".email-video-url").value.split("?v=")[1].split("&")[0].split("#")[0]
     var title = $(".watch-vid-ab-title").innerHTML
@@ -225,16 +273,19 @@ if(useLocalStorage) {
         localStorage.watch_history = "[]"
     }
     watch_history = JSON.parse(localStorage.watch_history)
-    if(JSON.stringify(watch_history).indexOf(currentId) == -1) {
-        watch_history.unshift({
-            "id": currentId,
-            "title": title,
-            "views": views
-        })
+	if(JSON.stringify(watch_history).indexOf(currentId) !== -1) {
+		watch_history = watch_history.filter(function(s) {
+			return s.id !== currentId
+		})
+	}
+    watch_history.unshift({
+        "id": currentId,
+        "title": title,
+        "views": views
+    })
 
-        localStorage.watch_history = JSON.stringify(watch_history)
-    }
-} else {
+    localStorage.watch_history = JSON.stringify(watch_history)
+} else if(!pchelperHistory) {
     // cookie
     var watchHistory = ""
     document.cookie.split(";").forEach(function(cookie) {
@@ -280,6 +331,10 @@ function morefrom_load() {
         // remove indicator so it doesn't load all the time
         var mark = document.querySelector(".yt2009-mark-morefrom-fetch");
         mark.parentNode.removeChild(mark)
+
+        if(window.initTurbochargePreloads) {
+            window.initTurbochargePreloads($("#watch-channel-discoverbox"))
+        }
     }, false)
 }
 
@@ -495,6 +550,26 @@ playlist
 ======
 */
 
+function scrollToPlaylistVideo() {
+    var dbox = document.getElementById("watch-playlist-discoverbox")
+    var plBox = dbox.getBoundingClientRect().top
+    var videoTop = document.querySelector(
+        ".watch-ppv-vid"
+    )
+    if(videoTop && videoTop.getBoundingClientRect) {
+        videoTop = videoTop.getBoundingClientRect().top
+    } else {
+        videoTop = 0;
+    }
+    var scroll = videoTop - plBox - 180
+    try {
+        dbox.scrollTo(0,scroll)
+    }
+    catch(error){
+        dbox.scrollTop = scroll;
+    }
+}
+
 if(document.querySelector("#watch-playlist-videos-panel")) {
     // next video
     function nextVideo() {
@@ -552,27 +627,13 @@ if(document.querySelector("#watch-playlist-videos-panel")) {
         vr.addEventListener("load", function(e) {
             // add html from server
             $("#watch-playlist-discoverbox").innerHTML += vr.responseText
-            function scrollToVideo() {
-                var dbox = document.getElementById("watch-playlist-discoverbox")
-                var plBox = dbox.getBoundingClientRect().top
-                var videoTop = document.querySelector(
-                    ".watch-ppv-vid"
-                )
-                if(videoTop && videoTop.getBoundingClientRect) {
-                    videoTop = videoTop.getBoundingClientRect().top
-                } else {
-                    videoTop = 0;
-                }
-                var scroll = videoTop - plBox - 180
-                try {
-                    dbox.scrollTo(0,scroll)
-                }
-                catch(error){
-                    dbox.scrollTop = scroll;
-                }
+            setTimeout(function() {scrollToPlaylistVideo()}, 100)
+            if(window.initTurbochargePreloads) {
+                window.initTurbochargePreloads($("#watch-playlist-discoverbox"))
             }
-            setTimeout(function() {scrollToVideo()}, 100)
         }, false)
+    } else {
+        setTimeout(function() {scrollToPlaylistVideo()}, 100)
     }
 }
 
@@ -719,6 +780,10 @@ function switchWatchTab(tabName) {
         }
         case "flag": {
             loadFlagMenu()
+            break;
+        }
+        case "transcript": {
+            html5TranscriptFocused = true;
             break;
         }
     }
@@ -1253,6 +1318,18 @@ statsExpander.addEventListener("click", statsDataExpand, false)
 // fetch our stats
 function loadStats() {
     var id = window.location.href.split("v=")[1].split("&")[0]
+    if(document.cookie
+	&& document.cookie.indexOf("watch_modern_features") !== -1) {
+		var hmap = document.getElementById(
+			"watch-tab-stats-body-optional-heatmap"
+		)
+		var hr = new XMLHttpRequest();
+		hr.open("GET", "/heatmap_chart?video_id=" + id + "&r=" + Math.random())
+		hr.send(null)
+		hr.addEventListener("load", function(e) {
+			hmap.innerHTML = hr.responseText
+		}, false)
+	}
     var v = document.getElementById("watch-view-count").innerHTML
     var s = document.getElementById("ratingStars")
             .getElementsByTagName("button")[0]
@@ -1264,7 +1341,7 @@ function loadStats() {
     r.send(null)
     r.addEventListener("load", function(e) {
         statsLoaded = true;
-        $("#watch-tab-stats-body").innerHTML = r.responseText
+        $("#watch-tab-stats-body-content").innerHTML = r.responseText
     }, false)
     
 }
@@ -1586,15 +1663,25 @@ function showReplyForm(comment) {
     }
     comment = comment.parentNode.parentNode.parentNode
     var body = comment.querySelector(".watch-comment-body").parentNode
+    var commentId = null;
+    try {
+        commentId = comment.id.split("comment-")[1]
+    }catch(error){}
 
     var r = new XMLHttpRequest();
     r.open("GET", "/reply_template")
     r.setRequestHeader("source", location.href)
+    r.setRequestHeader("comment-id", commentId)
     r.send(null)
     r.addEventListener("load", function(e) {
         body.innerHTML += r.responseText
 
         var replyTo = body.parentNode.getElementsByTagName("a")[0].innerHTML
+        if(replyTo.indexOf("<img") !== -1) {
+            replyTo = replyTo.split(">")
+            replyTo.shift()
+            replyTo = replyTo.join(">")
+        }
         var t = body.getElementsByTagName("textarea")[0]
         t.value = "@" + replyTo + " "
     }, false)
@@ -1622,6 +1709,7 @@ function submitReply(id) {
     var r = new XMLHttpRequest();
     r.open("POST", "/comment_post")
     r.setRequestHeader("source", location.href)
+    r.setRequestHeader("reply-comment-id", id)
     r.send(JSON.stringify({
         "comment": $("#comment_textarea_comment_form_id_" + id).value
     }))
@@ -1643,10 +1731,28 @@ function submitReply(id) {
             )
             return;
         }
-        btn.setAttribute("value", "Comment Posted!")
-        $(".comments-container").innerHTML += r.responseText;
-        if(document.cookie.indexOf("syncses") !== -1 && newUser) {
-            btn.setAttribute("value", "Comment Posted! (session created)")
+        try {
+            var pchelperU = document.cookie
+                            .split("pchelper_user=")[1]
+                            .split(";")[0];
+            // ^^ will fail if pchelper isn't used and fallback to old code
+            var form = document.getElementById("div_comment_form_id_" + id)
+            var holder = document.getElementById("yt2009-reply-holder-" + id)
+            if(!holder) {
+                // create holder if nonexistent
+                holder = document.createElement("div")
+                holder.id = "yt2009-reply-holder-" + id
+                document.getElementById("comment-" + id).appendChild(holder)
+            }
+            holder.innerHTML += r.responseText
+            form.parentNode.removeChild(form)
+        }
+        catch(error) {
+            btn.setAttribute("value", "Comment Posted!")
+            $(".comments-container").innerHTML += r.responseText;
+            if(document.cookie.indexOf("syncses") !== -1 && newUser) {
+                btn.setAttribute("value", "Comment Posted! (session created)")
+            }
         }
     }, false)
 }
@@ -1735,7 +1841,20 @@ show more from if no related
 */
 var related = document.getElementById("watch-related-discoverbox")
               .getElementsByClassName("video-entry");
-if(related.length <= 0) {
+var usingPchelper = (
+	window.location
+ && location.href
+ && location.href.indexOf("with_pchelper=1") !== -1
+)
+var usingTurbocharge = ((
+    window.location
+ && location.href
+ && location.href.indexOf("exp_turbocharge=1") !== -1
+) || (
+    document.cookie
+ && document.cookie.indexOf("exp_turbocharge") !== -1
+))
+if(related.length <= 0 && !usingPchelper && !usingTurbocharge) {
     var channelVids = document.getElementById("watch-channel-videos-panel")
                       .getElementsByTagName("h2")[0]
     toggleExpander(channelVids)
@@ -1878,4 +1997,305 @@ function liveUiInit(id) {
         }, false)
     }
     pullWatching()
+}
+
+/*
+======
+comment options
+======
+*/
+var commentDeexpandCanceled = false;
+function toggleCommentOptions(source) {
+    if(source == "EXP") {
+        commentDeexpandCanceled = true;
+        document.getElementById("watch-comments-options").className = ""
+        setTimeout(function() {
+            commentDeexpandCanceled = false;
+        }, 100)
+    } else if(source == "CL") {
+        document.getElementById("watch-comments-options").className = "hid"
+    }
+}
+
+function watch_comments_pref_save() {
+    function removeGraytext(checkbox) {
+        checkbox.parentNode.className = checkbox.parentNode.className.replace(
+            "grayText", ""
+        )
+    }
+    var cookieEnd = "; Path=/; expires=Fri, 31 Dec 2066 23:59:59 GMT"
+    var profanityCheckbox = document.getElementById("option-hide-profanity")
+    var hideAllCheckbox = document.getElementById("option-hide-all")
+    var profanity = profanityCheckbox.checked
+                  ? "1" : "0"
+    document.cookie = "comment_options_hprofanity=" + profanity + cookieEnd
+    if(profanity == "1") {
+        profanityCheckbox.parentNode.className += " grayText"
+    } else {
+        removeGraytext(profanityCheckbox)
+    }
+    var hideAll = hideAllCheckbox.checked
+                  ? "1" : "0"
+    document.cookie = "comment_options_hall=" + hideAll + cookieEnd
+    var expander = document.getElementById("watch-comment-panel")
+                           .getElementsByTagName("h4")[0]
+    if(hideAll == "1") {
+        hideAllCheckbox.parentNode.className += " grayText"
+        if(expander.className
+        && expander.className.indexOf("yt-uix-expander-collapsed") == -1) {
+            toggleCommentsExpander(expander)
+        }
+    } else {
+        removeGraytext(hideAllCheckbox)
+        if(expander.className
+        && expander.className.indexOf("yt-uix-expander-collapsed") !== -1) {
+            toggleCommentsExpander(expander)
+        }
+    }
+    var sort = document.getElementById("watch-comments-options")
+                       .getElementsByTagName("form")[0]
+                       .getElementsByTagName("select")[0]
+                       .selectedIndex; //0 -- top, 1 -- new
+    document.cookie = "comment_options_sort=" + sort + cookieEnd
+    $("#watch-comment-count").innerHTML = "0"
+    var comments = document.getElementById("recent_comments")
+                           .getElementsByTagName("div")[0]
+    comments.innerHTML = ""
+    onWatchCommentsShowMore({"source": "reload"})
+}
+
+/*
+======
+turbocharge fillers
+======
+*/
+if(usingTurbocharge
+|| usingPchelper) {
+    setTimeout(function() {onWatchCommentsShowMore({"source": "reload"})}, 20)
+    var id = window.location.href.split("v=")[1].split("&")[0]
+    var r = new XMLHttpRequest();
+    r.open("GET", "/etc_oex_videodata?video_id=" + id)
+    r.setRequestHeader("priority", "u=7")
+    setTimeout(function() {r.send(null)}, 30)
+    r.addEventListener("load", function(e) {
+        var res = JSON.parse(r.responseText)
+        var related = document.querySelector(".yt2009-default-related")
+        related.innerHTML = res.relatedVideosHTML;
+        if(document.querySelector(".endscreen")) {
+            setTimeout(function() {
+                var endscreen = document.querySelector(".endscreen")
+                endscreen.innerHTML += res.endscreenHTML
+                turbochargeEndscreenBind(endscreen)
+            }, 3000)
+        }
+        document.querySelector(".watch-video-added").innerHTML = res.uploadDate
+        document.getElementById("watch-video-category").innerHTML = res.category
+        document.getElementById("watch-video-category").setAttribute(
+            "href", "/videos?c=" + res.categoryNumber
+        )
+        if(res.commentBox) {
+            if(document.getElementById("watch-comment-post")) {
+                document.getElementById("recent_comments").removeChild(
+                    document.getElementById("watch-comment-post")
+                )
+            }
+            if(document.getElementById("div_main_comment")) {
+                var box = document.getElementById("div_main_comment")
+                box.parentNode.parentNode.removeChild(box.parentNode)
+            }
+            var container = document.createElement("div")
+            container.innerHTML = res.commentBox;
+            document.getElementById("recent_comments").appendChild(container)
+        }
+        initTurbochargePreloads(related)
+    }, false)
+}
+
+function fillViewCount() {
+    var id = window.location.href.split("v=")[1].split("&")[0]
+    var r;
+    if (window.XMLHttpRequest) {
+        r = new XMLHttpRequest()
+    } else {
+        r = new ActiveXObject("Microsoft.XMLHTTP");
+    }
+    r.open("GET", "/stream_current_vc?ac="+Math.random()+"&video_id=" + id)
+    r.send(null)
+    r.onreadystatechange = function(e) {
+        if((r.readyState == 4 || this.readyState == 4)
+        && r.status < 400) {
+            document.getElementById("watch-views").innerHTML = r.responseText
+        }
+    }
+}
+
+/*
+======
+transcript functionality
+======
+*/
+var html5TranscriptCallback = null;
+var html5TranscriptScrollWithVideo = false;
+var html5TranscriptFocused = false;
+if(document.cookie
+&& document.cookie.indexOf("html5_transcript") !== -1) {
+    var transcriptsChecked = 0;
+    var transcriptReceived = false;
+    html5TranscriptCallback = function(ccJson) {
+        transcriptReceived = true;
+        transcriptsChecked++
+        var content = document.querySelector("#transcript-content")
+        document.querySelector("#watch-tab-transcript").setAttribute("style", "")
+        var timedtext = []
+        for(var timestamp in ccJson) {
+            timedtext.push([timestamp, ccJson[timestamp]])
+        }
+        timedtext = timedtext.sort(function(a,b) {
+            return a[0] - b[0]
+        })
+        function renderLines(transcriptLines) {
+            content.innerHTML = ""
+            var lineIndex = 0;
+            transcriptLines.forEach(function(line) {
+                var le = document.createElement("div")
+                le.className = "transcript-line"
+                if(lineIndex % 2 == 1) {
+                    le.className += " darker"
+                }
+                le.setAttribute("data-time", line[1].start)
+                var timestamp = document.createElement("span")
+                timestamp.className = "transcript-line-timestamp"
+                timestamp.innerHTML = line[1].startFriendly
+                le.appendChild(timestamp)
+                var text = document.createElement("span")
+                text.className = "transcript-line-text"
+                text.innerHTML = line[1].text
+                                        .split("<br>").join("\x00")
+                                        .split("<br/>").join("\x00")
+                                        .split("<br />").join("\x00")
+                                        .replace(/\<.*?\>/gi, "")
+                                        .split("\x00").join("<br>")
+                le.appendChild(text)
+                content.appendChild(le)
+                lineIndex++
+                le.onclick = function() {
+                    video.currentTime = parseInt(le.getAttribute("data-time"))
+                }
+            })
+        }
+        renderLines(timedtext)
+        if(window.browserModernFeatures) {
+            var scroll = document.getElementById("transcript-sync-video")
+            scroll.className = ""
+            var scrollL = document.getElementById("transcript-sync-video-label")
+            scrollL.className = ""
+            var tSearch = document.getElementById("transcript-search")
+            tSearch.className = ""
+            function onTextboxUpdate() {
+                if(tSearch.value.length == 0) {
+                    renderLines(timedtext)
+                    return;
+                }
+                var v = tSearch.value.toLowerCase()
+                var results = timedtext.filter(function(s) {
+                    var line = s[1].text.toLowerCase()
+                    return (line.indexOf(v) !== -1)
+                })
+                renderLines(results)
+            }
+            tSearch.addEventListener("input", onTextboxUpdate, false)
+
+            var tSearchClear = document.getElementById("transcript-search-clear")
+            tSearchClear.className = ""
+            tSearchClear.onclick = function() {
+                tSearch.value = ""
+                onTextboxUpdate()
+            }
+        }
+        if(transcriptsChecked == 1) {
+            // only run once for video scroll & checkbox save
+            var debounce = false;
+            video.addEventListener("timeupdate", function() {
+                if(html5TranscriptScrollWithVideo
+                && !debounce
+                && html5TranscriptFocused) {
+                    debounce = true;
+                    setTimeout(function() {
+                        debounce = false;
+                    }, 200)
+                    content.scrollTo(0,0)
+                    var offset = content.getBoundingClientRect().top;
+                    var i = timedtext.filter(function(s) {
+                        return video.currentTime >= parseFloat(s[0])
+                    })
+                    i = i[i.length - 1]
+                    var currentLine = Math.max(timedtext.indexOf(i), 0)
+                    currentLine = timedtext[currentLine]
+                    var lineElement = content.querySelector(
+                        "[data-time=\"" + currentLine[0] + "\"]"
+                    )
+                    if(lineElement) {
+                        var y = lineElement.getBoundingClientRect().top - offset;
+                        content.scrollTo(0,y)
+                    }
+                }
+            }, false)
+
+            if(localStorage.transcriptScroll
+            && Boolean(localStorage.transcriptScroll)) {
+                html5TranscriptScrollWithVideo = true;
+                document.getElementById("transcript-sync-video").checked = true;
+            }
+        }
+    }
+    // pull on our own if not there
+    setTimeout(function() {
+        if(!transcriptReceived) {
+            // fetch captions list
+            var id = window.location.href.split("v=")[1].split("&")[0]
+            var r = new XMLHttpRequest();
+            r.open(
+                "GET",
+                "/timedtext?v=" + id + "&type=list&json=1&source=transcript"
+            )
+            r.send(null)
+            r.addEventListener("load", function(e) {
+                var trackToPull = false;
+                var langs = JSON.parse(r.responseText)
+                if(langs["en"]) {
+                    trackToPull = "en"
+                } else {
+                    var i = 0;
+                    var firstLang = ""
+                    for(var h in langs) {
+                        if(i == 0) {
+                            firstLang = h;
+                        }
+                        i++;
+                    }
+                    trackToPull = firstLang
+                }
+
+                if(trackToPull) {
+                    r = new XMLHttpRequest();
+                    var url = [
+                        "/timedtext?v=" + id,
+                        "&type=track&lang=" + trackToPull,
+                        "&json=1&source=transcript"
+                    ].join("")
+                    r.open("GET", url)
+                    r.send(null)
+                    r.addEventListener("load", function(e) {
+                        html5TranscriptCallback(JSON.parse(r.responseText))
+                    }, false)
+                }
+            }, false)
+        }
+    }, 1000)
+}
+
+function transcriptVideoSyncChanged() {
+    var c = document.getElementById("transcript-sync-video")
+    html5TranscriptScrollWithVideo = c.checked
+    localStorage.transcriptScroll = true;
 }

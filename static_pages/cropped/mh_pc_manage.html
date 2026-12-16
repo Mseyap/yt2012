@@ -46,9 +46,11 @@
         margin-top: 20px;
         text-align: center;
     }
+    #with-pchelper-watch-notice {
+        margin-left: 15px;
+    }
 </style>
 <div class="panel" id="panel1">
-    <!--<h1 id="unfinished">UNFINISHED ZONE AHEAD</h1>-->
     <h1>Account Picker</h1>
 </div>
 <hr>
@@ -66,6 +68,12 @@
     <label for="pchelper-subscriptions-sync">subscriptions_sync</label><br>
     <input type="checkbox" id="pchelper-user-related" title="show personal related videos on the top of related section on watchpage.">
     <label for="pchelper-user-related">user_related</label><br>
+    <input type="checkbox" id="pchelper-use-yt-history" title="show your remote youtube history on /my_history." onchange="notifyWithWatch()">
+    <label for="pchelper-use-yt-history">use_yt_history</label><span class="hid bold" id="with-pchelper-watch-notice">if you want to also update your youtube history when watching through yt2009, enable <code>with_pchelper_watch</code></span>.<br>
+    <input type="checkbox" id="pchelper-watchlater-sync" title="enable sync of watch later to as quicklist.">
+    <label for="pchelper-watchlater-sync">watchlater_sync</label><br>
+    <input type="checkbox" id="pchelper-with-pchelper-watch" title="use watchpages requested as you, enabling saving to your youtube history and watching private videos.">
+    <label for="pchelper-with-pchelper-watch">with_pchelper_watch</label><br>
     <a class="yt-button yt-button-primary" href="#" onclick="save_settings()">
         <span>save</span>
     </a>
@@ -77,15 +85,20 @@
         </a> from this yt2009 instance<br><br>
         <a class="yt-button yt-button-primary" href="#" onclick="exposehelper()">
             <span>export pchelper cookie</span>
-        </a> for moving devices
+        </a> for moving devices<br><br>
+        <a class="yt-button yt-button-primary" href="#" onclick="exportflags()">
+            <span>export flags</span>
+        </a> for this pchelper signin for quick device moving<br><br>
+        <div id="flagimport-option" class="hid">
+            <a class="yt-button yt-button-primary" href="#" onclick="importflags()">
+                <span>import flags</span>
+            </a> previously exported using the above option
+        </div>
     </div>
 </div>
 <script>
-    var device = ""
-    if(document.cookie.indexOf("pchelper_user=") !== -1) {
-        device = document.cookie.split("pchelper_user=")[1].split(";")[0]
-    }
-
+    //gcod-
+    var device = "--PCHELPER_USER_COOKIE--"
 
     if (window.XMLHttpRequest) {
         r = new XMLHttpRequest()
@@ -97,7 +110,10 @@
     r.setRequestHeader("device", device)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
+            if(r.getResponseHeader("x-yt2009-has-saved-flags")) {
+                document.getElementById("flagimport-option").className = ""
+            }
             if(r.status !== 200) {
                 document.getElementById("panel1").innerHTML += "<br>no valid login?\
                 <br><a href=\"/mh_pc_intro\">sign in to pchelper</a>"
@@ -143,7 +159,7 @@
         }
         xr.send(null)
         xr.onreadystatechange = function(e) {
-            if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 location.reload()
             }
         }
@@ -170,15 +186,6 @@
 		}
 	}
 	updateDescriptions()
-
-    if(document.cookie && document.cookie.indexOf("pchelper_flags=") !== -1) {
-        var flags = document.cookie.split("pchelper_flags=")[1].split(";")[0]
-        flags = flags.split(":")
-        for(var flag in flags) {if(typeof(flags[flag]) == "string") {
-            flag = "pchelper-" + flags[flag].split("_").join("-")
-            document.getElementById(flag).checked = true;
-        }}
-    }
 
     var expiry = " expires=Fri, 31 Dec 2066 23:59:59 GMT"
 
@@ -217,6 +224,23 @@
 			}
 		}
         s = s.join(":")
+        if(s.indexOf("watchlater-sync") !== -1
+        && window.localStorage
+        && window.localStorage.removeItem) {
+            try {window.localStorage.removeItem("quicklistVids")}
+            catch(error){}
+        }
+        function saveCookie() {
+            location.href = "/pchelper_save_cookie?p=" + s + "&r=" + Math.random().toString()
+        }
+        function markSyncDone() {
+            syncsDone++
+            if(syncsDone >= syncsRequired) {
+                saveCookie()
+            }
+        }
+        var syncsRequired = 0;
+        var syncsDone = 0;
         if(s.indexOf("playlists_sync") !== -1
         || s.indexOf("subscriptions_sync") !== -1) {
             var r = confirm("using \"_sync\" flags, it is highly recommended\n\
@@ -266,6 +290,8 @@ should we do so?");
                 dataFormat = "localstorage"
             }
 
+            syncsRequired = 2;
+
             var r;
             if (window.XMLHttpRequest) {
                 r = new XMLHttpRequest()
@@ -278,7 +304,7 @@ should we do so?");
             r.open("GET", "/pchelper_subs?format=" + dataFormat + addR())
             r.send(null)
             r.onreadystatechange = function(e) {
-                if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+                if(r.readyState == 4 || this.readyState == 4) {
                     if(r.status == 200) {
                         if(dataFormat == "cookie") {
                             document.cookie = "sublist=" + r.responseText
@@ -294,6 +320,7 @@ should we do so?");
                             localStorage.subscriptions = JSON.stringify(existing);
                         }
                     }
+                    markSyncDone()
                 }
             }
 
@@ -306,7 +333,7 @@ should we do so?");
             r2.open("GET", "/pchelper_playlists?format=" + dataFormat + addR())
             r2.send(null)
             r2.onreadystatechange = function(e) {
-                if(r2.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+                if(r2.readyState == 4 || this.readyState == 4) {
                     if(r2.status == 200) {
                         if(dataFormat == "cookie") {
                             document.cookie = "playlist_index=" + r2.responseText
@@ -321,14 +348,14 @@ should we do so?");
                             })
                             localStorage.playlistsIndex = JSON.stringify(existing);
                         }
+                        markSyncDone()
                     }
                 }
             }
-
         }
-        document.cookie = "pchelper_flags=" + s
-                        + "; Path=/;" + expiry;
-        alert("ok")
+        if(syncsRequired == 0) {
+            saveCookie()
+        }
     }
 
     function unlinkhelper() {
@@ -353,5 +380,82 @@ should we do so?");
         if(r) {
             alert("pchelper_user cookie: " + device)
         }
+    }
+
+    function exportflags() {
+        var flags = ""
+		var cookies = document.cookie.split("; ")
+		for(var c in cookies) {
+			if(!cookies[c]) return;
+			c = cookies[c]
+			if(c.indexOf("watch_flags") == 0
+			|| c.indexOf("results_flags") == 0
+			|| c.indexOf("channel_flags") == 0
+			|| c.indexOf("mainpage_flags") == 0
+			|| c.indexOf("global_flags") == 0) {
+				flags += c += "; "
+			}
+		}
+        var r;
+        if (window.XMLHttpRequest) {
+            r = new XMLHttpRequest()
+        } else {
+            r = new ActiveXObject("Microsoft.XMLHTTP");
+        }
+        function addR() {
+            return "?r=" + Math.random().toString()
+        }
+        r.open("POST", "/save_pchelper_flags" + addR())
+        r.send(flags)
+        r.onreadystatechange = function(e) {
+            if(r.readyState == 4 || this.readyState == 4) {
+                document.getElementById("flagimport-option").className = ""
+                alert("settings saved! use the \"import flags\" option on a new device to import.")
+            }
+        }
+    }
+
+    function importflags() {
+        var message = [
+            "importing flags will overwrite your current settings.",
+            "continue?"
+        ]
+        var c = confirm(message.join(" "))
+        if(c) {
+            var cookieEnd = "; Path=/; expires=Fri, 31 Dec 2066 23:59:59 GMT"
+            var r;
+            if (window.XMLHttpRequest) {
+                r = new XMLHttpRequest()
+            } else {
+                r = new ActiveXObject("Microsoft.XMLHTTP");
+            }
+            function addR() {
+                return "?r=" + Math.random().toString()
+            }
+            r.open("GET", "/get_pchelper_flags" + addR())
+            r.send(null)
+            r.onreadystatechange = function(e) {
+                if(r.readyState == 4 || this.readyState == 4) {
+                    var f = r.responseText
+                    var fs = f.split("; ")
+                    var flagCount = 0;
+                    for(var c in fs) {
+                        c = fs[c]
+                        if(c.indexOf("=") !== -1) {
+                            var cName = c.split("=")[0]
+                            var cValue = c.split("=")[1]
+                            document.cookie = cName + "=" + cValue + cookieEnd
+                            flagCount++
+                        }
+                    }
+
+                    alert(flagCount + " cookies imported.")
+                }
+            }
+        }
+    }
+
+    function notifyWithWatch() {
+        document.getElementById("with-pchelper-watch-notice").className = "bold"
     }
 </script>

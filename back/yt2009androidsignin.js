@@ -5,20 +5,24 @@ const fetch = require("node-fetch")
 const fs = require("fs")
 const config = require("./config.json")
 const readline = require("readline-sync");
+const yt2009exports = require("./yt2009exports")
 const uida = "1234567890abcde".split("")
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
 const androidHeaders = {
     "Accept": "*/*",
     "Accept-Language": "pl,en-US;q=0.7,en;q=0.3",
     "Content-Type": "application/json",
     "x-goog-authuser": "0",
     "x-origin": "https://www.youtube.com/",
-    "user-agent": "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+    "user-agent": "com.google.android.youtube/21.16.256 (Linux; U; Android 14) gzip"
 }
 const androidContext = {
     "client": {
         "hl": "en",
         "clientName": "ANDROID",
-        "clientVersion": "20.51.39",
+        "clientVersion": "21.16",
         "deviceMake": "Google",
         "deviceModel": "Android SDK built for x86",
         "deviceCodename": "ranchu;",
@@ -48,14 +52,21 @@ let loginData = {
 try {loginData = require("./androiddata.json")}
 catch(error) {}
 let datasyncId = null;
+let isFirstSignin = false;
 
 const failMsg = `
 
 ==================================
 
-your setup may require you to use
+your setup *may* require you to use
 a youtube account to continue using
 yt2009.
+
+(msg: "$1")
+
+if video playback doesn't work
+(watchpages not loading, infinite loading,
+sabr errors),
 
 go to http://${config.ip}:${config.port}/gredir
 and return to this console window
@@ -131,7 +142,7 @@ if(!loginData.yExpire) {
     ac.client.mainAppWebInfo = {
         "graftUrl": "/watch?v=" + rv
     }
-    fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+    fetch(hostname + "/youtubei/v1/player?prettyPrint=false", {
         "credentials": "include",
         "headers": androidHeaders,
         "referrer": "https://www.youtube.com/watch?v=" + rv,
@@ -148,14 +159,12 @@ if(!loginData.yExpire) {
             && r.playabilityStatus.reason
             && r.playabilityStatus.reason.includes("Sign in to confirm"))
             || test_alwayssign) {
-
-
                 gredir_work = true;
-                console.log(failMsg)
+                console.log(failMsg.replace("$1", r.playabilityStatus.reason))
                 setTimeout(() => {
                     gredir_work = false;
                 }, 1000 * 60 * 5)
-
+                yt2009exports.writeData("session_use_onesie", true)
             } else if(r.playabilityStatus
             && r.playabilityStatus.status !== "OK"
             && r.playabilityStatus.reason) {
@@ -341,7 +350,7 @@ function testSignIn() {
     if(refreshing) return;
     let h = JSON.parse(JSON.stringify(androidHeaders))
     h.Authorization = `Bearer ${loginData.yAuth}`
-    fetch("https://www.youtube.com/youtubei/v1/account/accounts_list", {
+    fetch(hostname + "/youtubei/v1/account/accounts_list", {
         "method": "POST",
         "headers": h,
         "body": JSON.stringify({
@@ -367,6 +376,33 @@ function testSignIn() {
                     catch(error) {
                         console.log(`datasync id pull fail! ${error}`)
                     }
+
+                    // generate pot bound to user
+                    if(isFirstSignin && datasyncId) {
+                        const yt2009pot = require("./yt2009pot")
+                        yt2009pot.generatePo(datasyncId, (data) => {
+                            yt2009exports.writeData("potBytes", data.encryptData)
+                            yt2009exports.writeData("potKey", data.backup)
+                            yt2009exports.writeData(
+                                "potgenTemporarilyTakenover", true
+                            )
+                            if(config.env == "dev") {
+                                let msg = [
+                                    "generated pot:",
+                                    "encryptdata - " + data.encryptData
+                                                           .toString("hex"),
+                                    "backup - " + data.backup.toString("hex"),
+                                    "valid for (s) - " + data.valid
+                                ].join("\n")
+                                console.log(msg + "\n")
+                            }
+                            // regenerate pot close to end of validity
+                            setTimeout(() => {
+                                createPot(datasyncId)
+                            }, (data.valid - 1800) * 1000)
+                        })
+                    }
+
                     if(a.channelHandle && a.channelHandle.runs[0]) {
                         console.log("[android] account used: " + a.channelHandle.runs[0].text)
                     } else if(a.accountName && a.accountName.runs[0]) {
@@ -439,6 +475,7 @@ function signIn(email, token) {
             let token = r.split("Token=")[1].split("\n")[0]
             let auth = r.split("Auth=")[1].split("\n")[0]
 
+            isFirstSignin = true;
 
             // we've got android auth!
             loginData.email = email;

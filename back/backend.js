@@ -35,6 +35,10 @@ const yt2009_myvideos = require("./yt2009myvideos")
 const yt2009_autoshare = require("./yt2009autoshare")
 const yt2009sabr = require("./yt2009sabr")
 const yt2009_masf = require("./yt2009masf")
+const yt2009_hlsadapter = require("./yt2009hlsadapter")
+const yt2009_flvadapter = require("./yt2009flvadapter")
+const yt2009_defaultadapt = require("./cache_dir/default_avatar_adapt_manager")
+const yt2009_sendfile = require("./yt2009sendfile")
 const ryd = require("./cache_dir/ryd_cache_manager")
 const video_rating = require("./cache_dir/rating_cache_manager")
 const config = require("./config.json")
@@ -42,22 +46,47 @@ const child_process = require("child_process")
 const yt2009charts = require("./yt2009charts")
 const yt2009gdataauths = require("./yt2009mobileauths")
 const yt2009basefeeds = require("./yt2009basefeeds")
-const yt2009m = require("./yt2009m")
 const yt2009trusted = require("./yt2009trustedcontext")
 const mobileHelper = require("./yt2009mobilehelper")
 const devTimings = false;
 const p = require("../package.json")
 const version = p.version;
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
 
 const https = require("https")
+const fetch = require("node-fetch");
 const fs = require("fs")
 const app = express();
 
-// nodejs v5 patches
+// nodejs v5 polyfills
 try {
 	if(!Array.prototype.includes) {
 		Array.prototype.includes = function(i) {
 			return this.indexOf(i) !== -1;
+		}
+	}
+    if(!String.prototype.padStart) {
+		String.prototype.padStart = function(targetLength, filler) {
+			if(this.length >= targetLength) return this;
+			if(!filler) {filler = "0"}
+			var s = this;
+			while(s.length < targetLength) {
+				s = filler + s
+			}
+			return s;
+		}
+	}
+    if(!String.prototype.padEnd) {
+		String.prototype.padEnd = function(targetLength, filler) {
+			if(this.length >= targetLength) return this;
+			if(!filler) {filler = "0"}
+			var s = this;
+			while(s.length < targetLength) {
+				s = s + filler
+			}
+			return s;
 		}
 	}
 }
@@ -83,29 +112,58 @@ if(config.env == "dev") {
     ==========
 
     yt2009 - dev
+    on port :${config.port}
 
     ==========
     ${version}, ${launchTime}
         `);
     });
-} else if(config.env == "prod") {
-    if(config.useSSL) {
-        const server = https.createServer({
-            cert: fs.readFileSync(config.SSLCertPath),
-            key: fs.readFileSync(config.SSLKeyPath)
-        }, app).listen(config.SSLPort)    
+} else if(config.env == "prod") {  
+    let onPortString = `on port :${config.port}`
+    if(config.SSLPort
+    && config.SSLCertPath
+    && config.SSLKeyPath) {
+        onPortString += ` for HTTP\n    on port :${config.SSLPort} for HTTPS`
     }
-    
     app.listen(config.port, () => {
         console.log(`
     ==========
 
     yt2009 - prod
     ${version}
+    ${onPortString}
 
     ==========
         `);
     });
+}
+
+if(config.useSSL) {
+    const server = https.createServer({
+        cert: fs.readFileSync(config.SSLCertPath),
+        key: fs.readFileSync(config.SSLKeyPath)
+    }, app).listen(config.SSLPort)
+}
+
+
+
+function showUnsupportedConfigMsg() {
+    console.log(`
+        
+    an unsupported config combination detected!
+    (config set to "prod" + no tokens)
+    
+    this setup will not receive support,
+    and may cause problems in the future.
+    
+`)
+}
+if(config.env == "prod" && (!config.tokens
+|| (config.tokens && config.tokens.includes("*")))) {
+    setInterval(() => {
+        showUnsupportedConfigMsg()
+    }, (1000 * 60 * 30))
+    showUnsupportedConfigMsg()
 }
 
 if(require("os").totalmem() <= 110000000) {
@@ -114,7 +172,6 @@ if(require("os").totalmem() <= 110000000) {
     
     low RAM amount (1G or less) detected!
     you might run into issues with video encoding.
-    
     
 `)
 }
@@ -125,6 +182,16 @@ if(config.ip == "127.0.0.1" || config.ip == "localhost") {
     config.ip set to "${config.ip}"!
     for anything other than quick testing, things WILL break!
     set yt2009's config correctly if planning on actual usage.
+    
+
+`)
+}
+if(config.ip && config.ip.includes(":")) {
+    console.log(`
+        
+        
+    config.ip likely has a port in it!
+    remove the port from config.ip!
     
 
 `)
@@ -152,6 +219,46 @@ if(yt2009_utils.isUnsupportedNode()) {
 
 `)
 }
+setTimeout(() => {
+    if(!fs.existsSync("../.git")) {
+        console.log(`
+            
+            
+    yt2009 installed outside of git?
+    this will work, but you WILL face issues
+    with updates.
+
+    account sign-ins WILL break if updated
+    outside of git, as well as the overall
+    issue of having to replace/merge
+    new files from new zips all the time.
+
+    usage this way is not recommended.
+    
+
+        `)
+    }
+}, 1000)
+fs.readdir("../", (err, files) => {
+    let hasMagick = files.filter(s => {
+        return s.includes("magick")
+    })[0]
+    let hasFfmpeg = files.filter(s => {
+        return s.includes("ffmpeg")
+    })[0]
+    let str = ((hasMagick && hasFfmpeg) ? "magick and ffmpeg"
+             : (hasMagick ? "magick" : ((hasFfmpeg) ? "ffmpeg" : "")))
+    if(hasMagick || hasFfmpeg) {
+        console.log(`
+        
+        
+    ${str} found literally (mistakenly?) put in yt2009's directory.
+    make sure they're added into your **system's PATH environemnt variable**.
+    if so, you may disregard this message.
+
+`)
+    }
+})
 
 if(fs.existsSync("../Dockerfile")) {
     let dockerfile = fs.readFileSync("../Dockerfile").toString().split("\r").join("")
@@ -159,11 +266,16 @@ if(fs.existsSync("../Dockerfile")) {
     let d = crypto.createHash("sha1")
     d.update(dockerfile)
     let digest = d.digest("hex")
-    if(digest !== "0f60f203f9ccba549c632d266fabb1aae8bbfe3c") {
+    if(digest !== "12ebf7846712a281f149fcf0804eae9011a3983b") {
         console.log("Docker Validation Failure")
         process.exit(1);
     }
 }
+
+yt2009_exports.writeData("dkey", Buffer.from(
+    "WUFISUFRSFlBd0c0QkFYd0JBSDRCQUdpQmhVQk8yQXlJaUxObW9TLVVsb2FnbmQxSzJkNURQYyUzRA",
+    "base64"
+).toString())
 
 if(fs.existsSync("./yt2009experimentals.js")) {
     try {
@@ -175,17 +287,29 @@ if(fs.existsSync("./yt2009experimentals.js")) {
 if(config.redirmode
 && typeof(config.redirmode) == "string") {
     app.get("*", (req, res) => {
+        let code = 308;
+        if(req.headers
+        && req.headers["user-agent"]
+        && req.headers["user-agent"].includes("Android")) {
+            code = 302
+        }
         if(req.url.startsWith("/") && config.redirmode.endsWith("/")) {
             req.url = req.url.replace("/", "")
         }
-        res.redirect(308, config.redirmode + req.url)
+        res.redirect(code, config.redirmode + req.url)
         return;
     })
     app.post("*", (req, res) => {
+        let code = 308;
+        if(req.headers
+        && req.headers["user-agent"]
+        && req.headers["user-agent"].includes("Android")) {
+            code = 302
+        }
         if(req.url.startsWith("/") && config.redirmode.endsWith("/")) {
             req.url = req.url.replace("/", "")
         }
-        res.redirect(308, config.redirmode + req.url)
+        res.redirect(code, config.redirmode + req.url)
         return;
     })
 } else if(config.redirmode && typeof(config.redirmode) !== "string") {
@@ -197,6 +321,94 @@ require("./yt2009androidsignin").set(app)
 if(config.wyjeba_typu_onesie) {
     yt2009_utils.initWyjeba(() => {
         console.log(`onesie wyjeba started`)
+    })
+}
+
+yt2009_utils.initYtDNS()
+if(config.alt_hostname) {
+    const PASSTHROUGH_URLS = [
+        "/api/",
+        "/youtubei",
+        "/sorry/continue",
+        "/redirect?event",
+        "/s/",
+        "/generate_204",
+        "/csi_204",
+        "/error_204",
+        "/upgrade_visitor_cookie",
+        "/jnn"
+    ]
+    console.log(`
+
+[info--advice]
+this instance can be used as a direct proxy to youtube domains.
+this is intended if using yt2009 with a hostsfile redirect
+to www.youtube.com, but may be a security risk if misused.
+
+make sure your yt2009 is not port-forwarded to the open internet,
+and if it is, it's best to disable hostsfile redirs by disabling
+config.alt_hostname.
+        
+`)
+    function passthroughRequest(req, res) {
+        if(!req.headers.host
+        || !req.headers.host.includes("www.youtube.com")) {
+            res.sendStatus(400)
+            return;
+        }
+        req.headers.host = "www.youtube.com"
+        req.headers["content-encoding"] = ""
+        delete req.headers["content-encoding"]
+        if(req.body && Buffer.isBuffer(req.body)) {
+            req.headers["content-length"] = req.body.byteLength
+        }
+        let preq = https.request({
+            "host": yt2009_exports.read().youtubeIp,
+            "port": 443,
+            "servername": "www.youtube.com",
+            "headers": req.headers,
+            "path": req.originalUrl,
+            "method": req.method,
+            "maxHeaderSize": 9999999
+        }, (pres) => {
+            res.status(pres.statusCode)
+            if(pres.headers) {
+                for(let h in pres.headers) {
+                    res.set(h, pres.headers[h])
+                }
+            }
+            pres.on("error", (e) => {
+                res.send("[yt2009] passthrough network error")
+                return;
+            })
+            pres.on("data", (d) => {
+                res.write(d)
+            });
+            pres.on("end", () => {
+                res.end()
+            })
+        });
+        if(req.body && Buffer.isBuffer(req.body)) {
+            preq.write(req.body)
+        }
+        preq.end()
+    }
+    function checkPassthrough(req,res,next) {
+        if(req.query.polymer == "1"
+        || PASSTHROUGH_URLS.filter(s => {
+            return req.originalUrl.indexOf(s) == 0
+        })[0]) {
+            // passthrough requests to yt
+            passthroughRequest(req, res)
+        } else {
+            next()
+        }
+    }
+    app.get("/*", (req, res, next) => {
+        checkPassthrough(req,res,next)
+    })
+    app.post("/*", (req, res, next) => {
+        checkPassthrough(req,res,next)
     })
 }
 
@@ -323,14 +535,7 @@ if(!config.disableWs) {
     try {
         initWs()
     }
-    catch(error) {
-        child_process.exec("npm install ws",
-        (error, stdout, stderr) => {
-            setTimeout(() => {
-                initWs()
-            }, 150)
-        })
-    }
+    catch(error) {}
 }
 
 app.get('/back/*', (req,res) => {
@@ -389,13 +594,43 @@ app.get('/', (req,res) => {
             vList.push(c.video)
         })
         if(vList[0]
-        && yt2009.get_cache_video(vList[0]).id) {
+        && yt2009.get_cache_video(vList[0]).id
+        && !config.data_api_key) {
             yt2009_home(req, res)
             return;
         }
-        yt2009.bulk_get_videos(vList, () => {
-            yt2009_home(req, res)
-        })
+        if(config.data_api_key) {
+            yt2009_utils.dataApiBulk(
+                vList,
+                ["title", "publishedAt", "channelId", "channelTitle",
+                "duration", "viewCount", "description"],
+                (vids) => {
+                    let newVlist = {}
+                    for(let id in vids) {
+                        let vid = vids[id]
+                        newVlist[id] = {
+                            "source": "data_api",
+                            "author_name": vid.channelTitle,
+                            "author_url": "/channel/" + vid.channelId,
+                            "description": vid.description,
+                            "length": yt2009_utils.seconds_to_time(
+                                yt2009_utils.dataApiDurationSeconds(vid.duration)
+                            ),
+                            "viewCount": vid.viewCount,
+                            "title": vid.title,
+                            "id": id,
+                            "upload": vid.publishedAt
+                        }
+                    }
+                    req.embeddedVideoData = newVlist
+                    yt2009_home(req, res)
+                }
+            )
+        } else {
+            yt2009.bulk_get_videos(vList, () => {
+                yt2009_home(req, res)
+            })
+        }
         return;
     }
     yt2009_home(req, res)
@@ -412,8 +647,8 @@ app.get("/watch", (req, res) => {
     let t = 0;
     if(devTimings) {
         x = setInterval(function() {
-            t += 0.1
-        }, 100)
+            t += 1
+        }, 1)
     }
     if(!yt2009_utils.isAuthorized(req)) {
         if(yt2009_utils.isTemplocked(req)) {
@@ -481,12 +716,154 @@ app.get("/watch", (req, res) => {
 
     let disableDownloads = false;
     if(req.headers.cookie
-    && req.headers.cookie.includes("exp_sabr")) {
+    && req.headers.cookie.includes("exp_sabr")
+    && !req.query.unsabr) {
         disableDownloads = true
     }
 
     // start ryd early
-    ryd.fetch(id, (d) => {})
+    ryd.fetch(id, (d) => {}, true)
+    
+    // exp_turbocharge (start render from /player)
+    if(req.query.exp_turbocharge == 1
+    || yt2009_exports.read().d
+    || (req.headers.cookie
+    && req.headers.cookie.includes("exp_turbocharge"))
+    && !(req.query.with_pchelper
+	&& mobileHelper.hasLogin(req))
+    && (!(req.headers.cookie
+    && req.headers.cookie.includes("with_pchelper_watch")))) {
+        if(devTimings) {
+            console.log(t, "turbocharge START")
+        }
+        let turbochargeSession = false;
+        if(req.headers.cookie
+        && req.headers.cookie.includes("turbocharge_user_session=")) {
+            turbochargeSession = req.headers.cookie.split(
+                "turbocharge_user_session="
+            )[1].split(";")[0]
+        }
+        let extraSettings = {
+            "perfMode": true,
+            "turbochargeSession": turbochargeSession
+        }
+        if(req.headers.cookie
+        && req.headers.cookie.includes("exp_turbocharge_sabr_hfr")) {
+            extraSettings.highEndDevice = true;
+        }
+        yt2009_utils.pullBarePlayer(id, (data) => {
+            //console.log(data.streamingData.adaptiveFormats)
+            if(extraSettings.highEndDevice) {
+                yt2009_exports.extendWrite("players", id + "/hfr", data)
+                setTimeout(() => {
+                    yt2009_exports.extendWrite("players", id + "/hfr", null)
+                }, 1000 * 60 * 60 * 4)
+            } else {
+                yt2009_exports.extendWrite("players", id, data)
+            }
+            data.emptyUploadString = ""
+            let sabrBase = null;
+            let sabrPfid = null;
+            if(disableDownloads && !useFlash) {
+                let hdDefault1080 = (
+                    req.headers
+                 && req.headers.cookie
+                 && req.headers.cookie.includes("hd_1080")
+                )
+                let qualities = ["720p", "480p", "360p", "240p", "144p"]
+                if(hdDefault1080) {
+                    qualities.unshift("1080p")
+                }
+                sabrBase = yt2009sabr.initPlaybackSession(id, qualities, {
+                    "useHfr": extraSettings.highEndDevice,
+                    "supportsRedirectInMain": true
+                })
+                data.sabrBase = sabrBase
+                if(data && data.streamingData && !data.streamingData.isD) {
+                    sabrPfid = yt2009.prestartSabr(req, data)
+                    if(devTimings) {console.log("prestarting sabr", sabrPfid)}
+                }
+            }
+            data = yt2009.miniParse(data)
+            data.sabrBase = sabrBase
+            data.sabrPfid = sabrPfid
+            if(extraSettings.highEndDevice) {
+                data.isHfrResponse = true;
+            }
+            if(!data || !data.title || data.restricted) {
+				res.redirect("/?ytsession=1")
+				return;
+			}
+            if(devTimings) {
+                console.log(t, "turbocharge /PLAYER")
+            }
+            // comments sort default to top
+            if(!(req.headers.cookie
+            && req.headers.cookie.includes("comment_options_sort"))) {
+                let cookieParams = [
+                    `comment_options_sort=0; `,
+                    `Path=/; `,
+                    `Expires=Fri, 31 Dec 2066 23:59:59 GMT`
+                ]
+                res.set("set-cookie", cookieParams.join(""))
+            }
+            yt2009.applyWatchpageHtml(data, req, (code) => {
+                if(devTimings) {
+                    console.log(t, "turbocharge created watch html")
+                    clearInterval(x)
+                }
+				code = yt2009_languages.apply_lang_to_code(code, req)
+				code = yt2009_doodles.applyDoodle(code, req)
+				res.send(code)
+			})
+        }, extraSettings)
+        return;
+    }
+
+    // withpchelper support (start render from /player)
+	if((req.query.with_pchelper == 1
+	&& mobileHelper.hasLogin(req))
+    || (req.headers
+    && req.headers.cookie
+    && req.headers.cookie.includes("with_pchelper_watch")
+    && mobileHelper.hasLogin(req))) {
+		req.usePot = true;
+        req.callbackPot = true;
+        if(req.headers.cookie
+        && req.headers.cookie.includes("exp_turbocharge_sabr_hfr")) {
+            req.highEndDevice = true;
+        }
+		//req.query.only_itag_18 = true
+		req.query.video_id = id;
+		mobileHelper.pullPlayer(req, (data) => {
+            if(!req.highEndDevice) {
+                yt2009_exports.extendWrite("players", id, data[0])
+            } else {
+                yt2009_exports.extendWrite("players", id + "/hfr", data[0])
+                setTimeout(() => {
+                    yt2009_exports.extendWrite("players", id + "/hfr", null)
+                }, 1000 * 60 * 60 * 4)
+            }
+            let potBytes = data[1];
+            let potKey = data[2];
+			data = yt2009.miniParse(data[0])
+			if(!data || !data.title) {
+				res.redirect("/?ytsession=1")
+				return;
+			}
+            if(req.highEndDevice) {
+                data.isHfrResponse = true;
+            }
+            req.potBytes = potBytes;
+            req.potKey = potKey;
+			yt2009.applyWatchpageHtml(data, req, (code) => {
+				code = yt2009_languages.apply_lang_to_code(code, req)
+				code = yt2009_doodles.applyDoodle(code, req)
+				res.send(code)
+			})
+		})
+		return;
+	}
 
     // actual handling
     yt2009.fetch_video_data(id, (data) => {
@@ -523,13 +900,22 @@ app.get("/watch", (req, res) => {
     )
 })
 
+app.get("/etc_oex_videodata", (req, res) => {
+    yt2009.turbochargeFillin(req, res)
+})
 
-app.get("/watch_feather", (req, res) => {
-    res.send(`[yt2009] watch_feather nie jest już wspierane. 
-    włącz tryb Feather z TestTube, aby użyć Feather.<br><br>
-    watch_feather is not supported anymore.
-    turn on the Feather mode from TestTube to use Feather.<br><br>
-    <a href="/feather_beta">feather &gt;&gt;</a>`)
+app.get("/shorts/*", (req, res) => {
+    let v = req.originalUrl.split("/shorts/")[1].split("?")[0]
+    let serializedQuery = []
+    for(let p in req.query) {
+        serializedQuery.push(p + "=" + encodeURIComponent(req.query[p]))
+    }
+    if(serializedQuery.length >= 1) {
+        serializedQuery = "&" + serializedQuery.join("&")
+    } else {
+        serializedQuery = ""
+    }
+    res.redirect("/watch?v=" + v + serializedQuery)
 })
 
 /*
@@ -604,6 +990,15 @@ app.post("/morefrom_load", (req, res) => {
         )
     }
     let videosHTML = ``
+    let filters = yt2009_utils.getFilterData(req)
+    function shouldFilter(id, title) {
+        return (filters.videos.includes(id)
+        || filters.videos.filter(s => {
+            return title.toLowerCase().includes(
+                s.toLowerCase()
+            )
+        })[0])
+    }
 
 
     // default videos (without only_old OR if no videos with only_old)
@@ -614,7 +1009,8 @@ app.post("/morefrom_load", (req, res) => {
         {"send": function(data) {
             if(data.videos) {
                 data.videos.forEach(video => {
-                    if(req.headers.source.includes(video.id)) return;
+                    if(req.headers.source.includes(video.id)
+                    || shouldFilter(video.id, video.title)) return;
                     videosHTML += yt2009_templates.relatedVideo(
                         video.id, video.title, req.protocol, "",
                         video.views, "#", "", channelFlags
@@ -652,7 +1048,8 @@ app.post("/morefrom_load", (req, res) => {
             } else {
                 // format only_old
                 onlyOldVideos.forEach(video => {
-                    if(req.headers.source.includes(video.id)) return;
+                    if(req.headers.source.includes(video.id)
+                    || shouldFilter(video.id, video.title)) return;
                     videosHTML += yt2009_templates.relatedVideo(
                         video.id, video.title, req.protocol, "",
                         video.views, "#", "", channelFlags
@@ -693,7 +1090,7 @@ app.get("/read2", (req, res) => {
 // /profile endpoint used by annotations
 app.get("/profile", (req, res) => {
     if(!req.query.user) {
-        res.send("[yt2009] brak parametru user. / no user parameter.")
+        res.redirect("/")
         return;
     }
     res.redirect("/user/" + req.query.user)
@@ -802,12 +1199,14 @@ app.get("/ryd_request", (req, res) => {
 
     let id = req.headers.source.split("v=")[1].split("&")[0]
     ryd.readWait(id, (data) => {
-        let toSend = data.toString();
+        let rateCount = yt2009_utils.countBreakup(data.l + data.d)
+        res.set("x-yt2009-rate-count", rateCount)
+        let toSend = data.r.toString();
         if(!toSend.includes(".5")) {
             toSend += ".0"
         } 
         try {res.send(toSend)}catch(error) {}
-    })
+    }, true)
 })
 
 /*
@@ -854,20 +1253,8 @@ app.get("/results", (req, res) => {
         flags = ""
     }
 
-    if(query.length == 0) {
-        res.send(`[yt2009] wyszukiwania powinny mieć co najmniej 1 znak
-                / searches should have at least 1 character`)
-        return;
-    }
-
     yt2009_search.get_search(query, decodeURIComponent(flags), req.query,
     (data) => {
-        if(!data) {
-            res.send(
-                `[yt2009] coś poszło nie tak w parsowaniu wyników
-                / something went wrong while parsing the results`)
-            return;
-        }
         res.send(yt2009_search.apply_search_html(
             data, query, flags, req
         ))
@@ -970,6 +1357,19 @@ app.get("/swf/apiplayer.swf", (req, res) => {
 })
 
 app.get("/get_video_info", (req, res) => {
+    const testFlvSabr = false;
+    const useSabr = (
+        req.headers
+     && req.headers.cookie
+     && req.headers.cookie.includes("exp_sabr")
+    ) || (
+        req.headers
+     && req.headers.referer
+     && req.headers.referer.includes("sabr=1")
+    ) || (
+        req.query
+     && req.query.sabr == "1"
+    ) || testFlvSabr;
     if(!yt2009trusted.get_video_info_eligible(req)) {
         res.send([
             "status=fail",
@@ -1000,8 +1400,20 @@ app.get("/get_video_info", (req, res) => {
         res.set("set-cookie", cookieParams.join(""))
     }
     req.query.video_id = req.query.video_id.split("/mp4")[0]
-    yt2009.fetch_video_data(req.query.video_id, (data => {
-        if(data.unplayable) {
+    let id = req.query.video_id.substring(0,11)
+    function getVideoData(callback) {
+        if(yt2009.get_cache_video(id)
+        && yt2009.get_cache_video(id).title) {
+            callback(yt2009.get_cache_video(id))
+        } else {
+            yt2009_utils.pullBarePlayer(id, (data) => {
+                data = yt2009.miniParse(data)
+                callback(data)
+            })
+        }
+    }
+    getVideoData((data) => {
+        if(data.unplayable || !data.title || !data.id) {
             res.send([
                 "status=fail",
                 "errorcode=100",
@@ -1033,117 +1445,146 @@ app.get("/get_video_info", (req, res) => {
             playback = "CPS_ALL_" + Math.floor(Math.random() * 1003050)
         }
         let longVid = (data.length >= 60 * 30)
-        yt2009.get_qualities(req.query.video_id, (qualities => {
-            if((!qualities || qualities.length == 0) && data.qualities) {
-                qualities = data.qualities
-            }
-            let fmt_list = ""
-            let fmt_stream_map = ""
-            let fmt_map = ""
-            let url_encoded_fmt_stream_map = []
-            let addUrlEncoded = false;
-            if(req.query.html5) {
-                addUrlEncoded = true;
-            }
-            let dashData = ""
-            qualities.forEach(quality => {
-                switch(quality) {
-                    case "1080p": {
-                        let fmtUrl = [
-                            `http://${config.ip}:${config.port}`,
-                            `/exp_hd?video_id=${req.query.video_id}&fhd=1`,
-                            `${yt2009trusted.urlContext(
-                                req.query.video_id, "PLAYBACK_FHD", longVid
-                            )}`
-                         ].join("")
-                        fmt_list += "37/1920x1080/9/0/115,"
-                        fmt_map += "37/3000000/9/0/115,"
-                        fmt_stream_map += `37|${fmtUrl}&,`
-                        if(addUrlEncoded) {
-                            let fmtData = [
-                                "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
-                                "itag=37",
-                                `url=${encodeURIComponent(fmtUrl)}`,
-                                "quality=hd1080"
-                            ].join("&")
-                            url_encoded_fmt_stream_map.push(fmtData)
-                        }
-                        break;
-                    }
-                    case "720p": {
-                        let fmtUrl = [
-                            `http://${config.ip}:${config.port}`,
-                            `/exp_hd?video_id=${req.query.video_id}`,
-                            `${yt2009trusted.urlContext(
-                                req.query.video_id, "PLAYBACK_HD", longVid
-                            )}`
-                         ].join("")
-                        fmt_list += "22/1280x720/9/0/115,"
-                        fmt_map += "22/2000000/9/0/115,"
-                        fmt_stream_map += `22|${fmtUrl}&,`
-                        if(addUrlEncoded) {
-                            let fmtData = [
-                                "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
-                                "itag=22",
-                                `url=${encodeURIComponent(fmtUrl)}`,
-                                "quality=hd720"
-                            ].join("&")
-                            url_encoded_fmt_stream_map.push(fmtData)
-                        }
-                        break;
-                    }
-                    case "480p": {
-                        let fmtUrl = [
-                            `http://${config.ip}:${config.port}`,
-                            `/get_480?video_id=${req.query.video_id}`,
-                            `${yt2009trusted.urlContext(
-                                req.query.video_id, "PLAYBACK_HQ", longVid
-                            )}`
-                         ].join("")
-                        fmt_list += "35/854x480/9/0/115,"
-                        fmt_map += "35/0/9/0/115,"
-                        fmt_stream_map +=  `35|${fmtUrl}&,`
-                        if(addUrlEncoded) {
-                            let fmtData = [
-                                "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
-                                "itag=35",
-                                `url=${encodeURIComponent(fmtUrl)}`,
-                                "quality=large"
-                            ].join("&")
-                            url_encoded_fmt_stream_map.push(fmtData)
-                        }
-                        break;
-                    }
-                }
+        let qualities = JSON.parse(JSON.stringify(data.qualities)) || []
+        let tags = data.tags || []
+        let fmt_list = ""
+        let fmt_stream_map = ""
+        let fmt_map = ""
+        let url_encoded_fmt_stream_map = []
+        let addUrlEncoded = false;
+        if(req.query.html5) {
+            addUrlEncoded = true;
+        }
+        if(!yt2009_utils.isAuthorized(req)) {
+            qualities = qualities.filter(s => {
+                return s && parseInt(s) < 1080
             })
-            let fmtUrl = [
-                `http://${config.ip}:${config.port}`,
-                `/get_video?video_id=${req.query.video_id}/mp4`,
-                `${yt2009trusted.urlContext(
-                     req.query.video_id, "PLAYBACK_STD", longVid
-                 )}`
-             ].join("")
-            fmt_list += "5/640x360/9/0/115"
-            fmt_map += "5/0/7/0/0"
-            fmt_stream_map += `5|${fmtUrl}`
-            if(addUrlEncoded && url_encoded_fmt_stream_map.length == 0) {
-                let fmtData = [
-                    "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
-                    "itag=5",
-                    `url=${encodeURIComponent(fmtUrl)}`,
-                    "quality=medium"
-                ].join("&")
-                url_encoded_fmt_stream_map.push(fmtData)
+        }
+        qualities.forEach(quality => {
+            switch(quality) {
+                case "1080p": {
+                    let fmtUrl = [
+                        `http://${config.ip}:${config.port}`,
+                        `/exp_hd?video_id=${id}&fhd=1`,
+                        `${yt2009trusted.urlContext(
+                            id, "PLAYBACK_FHD", longVid
+                        )}`
+                    ].join("")
+                    if(useSabr) {
+                        fmtUrl = [
+                            `http://${config.ip}:${config.port}`,
+                            `/get_video?video_id=${id}&sabr=1&fmt=37`
+                        ].join("")
+                    }
+                    fmt_list += "37/1920x1080/9/0/115,"
+                    fmt_map += "37/3000000/9/0/115,"
+                    fmt_stream_map += `37|${fmtUrl}&,`
+                    if(addUrlEncoded) {
+                        let fmtData = [
+                            "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
+                            "itag=37",
+                            `url=${encodeURIComponent(fmtUrl)}`,
+                            "quality=hd1080"
+                        ].join("&")
+                        url_encoded_fmt_stream_map.push(fmtData)
+                    }
+                    break;
+                }
+                case "720p": {
+                    let fmtUrl = [
+                        `http://${config.ip}:${config.port}`,
+                        `/exp_hd?video_id=${id}`,
+                        `${yt2009trusted.urlContext(
+                            id, "PLAYBACK_HD", longVid
+                        )}`
+                    ].join("")
+                    if(useSabr) {
+                        fmtUrl = [
+                            `http://${config.ip}:${config.port}`,
+                            `/get_video?video_id=${id}&sabr=1&fmt=22`
+                        ].join("")
+                    }
+                    fmt_list += "22/1280x720/9/0/115,"
+                    fmt_map += "22/2000000/9/0/115,"
+                    fmt_stream_map += `22|${fmtUrl}&,`
+                    if(addUrlEncoded) {
+                        let fmtData = [
+                            "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
+                            "itag=22",
+                            `url=${encodeURIComponent(fmtUrl)}`,
+                            "quality=hd720"
+                        ].join("&")
+                        url_encoded_fmt_stream_map.push(fmtData)
+                    }
+                    break;
+                }
+                case "480p": {
+                    let fmtUrl = [
+                        `http://${config.ip}:${config.port}`,
+                        `/get_480?video_id=${id}`,
+                        `${yt2009trusted.urlContext(
+                            id, "PLAYBACK_HQ", longVid
+                        )}`
+                    ].join("")
+                    if(useSabr) {
+                        fmtUrl = [
+                            `http://${config.ip}:${config.port}`,
+                            `/get_video?video_id=${id}&sabr=1&fmt=35`
+                        ].join("")
+                    }
+                    fmt_list += "35/854x480/9/0/115,"
+                    fmt_map += "35/0/9/0/115,"
+                    fmt_stream_map +=  `35|${fmtUrl}&,`
+                    if(addUrlEncoded) {
+                        let fmtData = [
+                            "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
+                            "itag=35",
+                            `url=${encodeURIComponent(fmtUrl)}`,
+                            "quality=large"
+                        ].join("&")
+                        url_encoded_fmt_stream_map.push(fmtData)
+                    }
+                    break;
+                }
             }
-            let urlStreams = (addUrlEncoded
-            ? "\nurl_encoded_fmt_stream_map=" + encodeURIComponent(
-                url_encoded_fmt_stream_map.join(",")
-            )
-            : "")
-            function sendData() {
-                res.send(`status=ok
+        })
+        let fmtItag = "5"
+        let fmtUrl = [
+            `http://${config.ip}:${config.port}`,
+            `/get_video?video_id=${id}/mp4`,
+            `${yt2009trusted.urlContext(
+                 id, "PLAYBACK_STD", longVid
+             )}`
+        ].join("")
+        if(useSabr) {
+            fmtUrl = [
+                `http://${config.ip}:${config.port}`,
+                `/get_video?video_id=${id}&sabr=1`
+            ].join("")
+            fmtItag = 18
+        }
+        fmt_list += fmtItag + "/640x360/9/0/115"
+        fmt_map += fmtItag + "/0/7/0/0"
+        fmt_stream_map += `${fmtItag}|${fmtUrl}`
+        if(addUrlEncoded && url_encoded_fmt_stream_map.length == 0) {
+            let fmtData = [
+                "type=video%2Fmp4%3B+codecs%3D%22avc1.64001F%2C+mp4a.40.2%22",
+                "itag=" + fmtItag,
+                `url=${encodeURIComponent(fmtUrl)}`,
+                "quality=medium"
+            ].join("&")
+            url_encoded_fmt_stream_map.push(fmtData)
+        }
+        let urlStreams = (addUrlEncoded
+        ? encodeURIComponent(
+            url_encoded_fmt_stream_map.join(",")
+        )
+        : false)
+        let sabrStr = useSabr ? `\nsabr=1` : ""
+        function sendData() {
+            res.send(`status=ok
 length_seconds=${data.length}
-keywords=${data.tags.join(",").split("&").join("")}
+keywords=${tags.join(",").split("&").join("")}
 vq=None
 muted=0
 avg_rating=5.0
@@ -1165,11 +1606,10 @@ author=${data.author_name.split("&").join("")}
 title=${data.title.split("&").join("")}
 video_id=${req.query.video_id}
 fmt_list=${encodeURIComponent(fmt_list)}
-fmt_stream_map=${encodeURIComponent(fmt_stream_map)}${urlStreams}`.split("\n").join("&"))
-            }
-            sendData()
-        }))
-    }), "", "", false, false)
+fmt_stream_map=${encodeURIComponent(fmt_stream_map)}${urlStreams}${sabrStr}`.split("\n").join("&"))
+        }
+        sendData()
+    })
 })
 
 app.get("/get_video_metadata", (req, res) => {
@@ -1231,18 +1671,43 @@ app.get("/ql_html_template", (req, res) => {
 app.get("/watch_queue", (req, res) => {
     yt2009_quicklist.apply(req, res)
 })
+app.get("/pchelper_wl", (req, res) => {
+    if(!yt2009_utils.isAuthorized(req)) {
+        res.sendStatus(401)
+        return;
+    }
+    req.playlistId = "WL"
+    req.requestSmallJson = true;
+    req.enableWlCache = true;
+    mobileHelper.pullPlaylistAsUser(req, {
+        "set": function(s) {},
+        "send": function(videos) {
+            res.send(videos)
+        }
+    })
+})
 
 /*
 ======
 cps.swf/mobile videoinfo
 ======
 */
+let diagnosticSCount = 0;
 app.get("/feeds/api/videos/", (req, res) => {
     if(!req.query.q && !req.query.vq) {
         yt2009_mobile.videoData(req, res)
         return;
     }
     yt2009_cps.get_search(req, res)
+    diagnosticSCount++
+    if(diagnosticSCount == 0) {
+        setTimeout(() => {
+            diagnosticSCount = 0;
+        }, (1000 * 60))
+    }
+    if(diagnosticSCount >= 42) {
+        hu = true;
+    }
 })
 
 //left this when messing about with leanbacklite_v3
@@ -1278,10 +1743,15 @@ app.get("/embedF/*", (req, res) => {
 })
 app.get("/generate_gradient", (req, res) => {
     const child_process = require("child_process")
+    if(!req.query.c || typeof(req.query.c) !== "string") {
+        res.sendStatus(400)
+        return;
+    }
     let color = req.query.c.substring(0, 6).replace(/[^0-9a-zA-Z]/g, "")
-    if(fs.existsSync(`../player-imgs/embed-bgs/user-gen/${color}.png`)) {
+    const gradientUrl = "/player-imgs/embed-bgs/user-gen/" + color + ".png"
+    if(yt2009_sendfile.isReady(yt2009_sendfile.abs(gradientUrl))) {
         // callback generated gradient file
-        res.redirect(`/player-imgs/embed-bgs/user-gen/${color}.png`)
+        yt2009_sendfile.send(res, gradientUrl)
     } else {
         // generate
         let generateCommand = [
@@ -1291,7 +1761,7 @@ app.get("/generate_gradient", (req, res) => {
             `"${__dirname}/../player-imgs/embed-bgs/user-gen/${color}.png"`
         ]
         child_process.exec(generateCommand.join(" "), (error, stdout, stderr) => {
-            res.redirect(`/player-imgs/embed-bgs/user-gen/${color}.png`)
+            yt2009_sendfile.send(res, gradientUrl)
         })
     }
 })
@@ -1363,6 +1833,7 @@ channels
 let channel_endpoints = [
     "/channel/*",
     "/user/*",
+    "/user",
     "/c/*",
     "/@*"
 ] 
@@ -1383,6 +1854,21 @@ channel_endpoints.forEach(channel_endpoint => {
         }
         if(yt2009_utils.isRatelimited(req, res)) return;
 
+        // pchelper-based self
+        if(channel_endpoint == "/user"
+        || (channel_endpoint == "/user/*"
+        && !req.originalUrl.split("/user/")[1].split("?")[0]
+        && mobileHelper.hasLogin(req))) {
+            mobileHelper.openBrowseId(req, (id) => {
+                if(id) {
+                    res.redirect("/channel/" + id)
+                } else {
+                    res.sendStatus(404)
+                }
+            })
+            return;
+        }
+
         // flags
         let flags = decodeURIComponent(req.query.flags) || ""
         try {
@@ -1396,6 +1882,9 @@ channel_endpoints.forEach(channel_endpoint => {
                     flags += cookie.trimStart()
                             .replace("global_flags=", "")
                             .split(":").join(";")
+                }
+                if(cookie.includes("exp_sabr")) {
+                    flags += ":exp_sabr"
                 }
             })
         }
@@ -1420,6 +1909,9 @@ channel_endpoints.forEach(channel_endpoint => {
         yt2009_channels.main(req, res, flags)
     })
 })
+
+// my_profile -> user
+app.get("/my_profile", (req, res) => {res.redirect("/user")})
 
 app.get("/get_userid", (req, res) => {
     if(!yt2009_utils.isAuthorized(req)) {
@@ -1739,6 +2231,10 @@ app.post("/admin/update-workers", (req, res) => {
     }
 });
 
+app.get("/channel_community_tab", (req, res) => {
+    yt2009_channels.communityTabRoot(req, res)
+})
+
 /*
 ======
 playlists
@@ -1766,12 +2262,25 @@ app.get("/channel_get_playlist", (req, res) => {
         res.redirect("/unauth.htm")
         return;
     }
+    let showTimes = (
+        req.headers
+     && req.headers.cookie
+     && req.headers.cookie.includes("show_times")
+    )
+    let addTitle = (
+        req.headers
+     && req.headers["fmode-titles"] == "1"
+    )
     let videosHTML = ``
     yt2009_playlists.parsePlaylist(req.headers.id, (list) => {
+        if(list.name && addTitle) {
+            videosHTML += yt2009_templates.miniPlHeader(list.name)
+        }
         let video_index = 0;
         list.videos.forEach(video => {
             videosHTML += yt2009_templates.playnavVideo(
-                video, video_index, "", "", 0, req.protocol
+                video, video_index, "", "", 0, req.protocol,
+                false, (showTimes ? video.time : "")
             )
 
             video_index++;
@@ -1837,9 +2346,16 @@ app.get("/get_more_comments", (req, res) => {
         id = req.headers.source
                 .split("v=")[1].split("&")[0].split("#")[0]
     }
+    id = id.substring(0,11)
     let pageNumber = parseInt(req.headers.page || 1)
     let flags = ""
     try {
+        if(req.headers.cookie
+        && req.headers.cookie.includes("watch_flags=")) {
+            flags += req.headers.cookie
+                     .split("watch_flags=")[1]
+                     .split(";")[0]
+        }
         if(req.headers.cookie
         && req.headers.cookie.includes("global_flags=")) {
             flags += req.headers.cookie
@@ -1848,13 +2364,28 @@ app.get("/get_more_comments", (req, res) => {
         }
     }
     catch(error) {}
+    if(req.headers.cookie
+    && req.headers.cookie.includes("comment_options_hprofanity=1")) {
+        flags += ":int_cmts_filter_profanity"
+    }
+
+    // don't respond on turbocharged with comments_remove_future
+    // comments have already been filled out
+    if(req.headers.cookie
+    && req.headers.cookie.includes("exp_turbocharge")
+    && req.headers.cookie.includes("comments_remove_future")
+    && req.query.mode == "reload") {
+        res.send("")
+        return;
+    }
 
     let theoreticalIndex = (pageNumber - 1) * 20
     let continuation = false;
     let comment_html = "";
+    let clientUseExtendedCount = false;
 
     function addComment(comment) {
-        if(comment.pinned) return;
+        if(comment.pinned && !req.query.mode) return;
         if(comment.continuation) {
             continuation = comment.continuation;
             return;
@@ -1873,6 +2404,94 @@ app.get("/get_more_comments", (req, res) => {
                 customRating = customData.ratingSources[token]
             }
         }
+        if(likes >= 1000) {
+            clientUseExtendedCount = true;
+        }
+
+        // get pchelper liked/disliked state
+        if(mobileHelper.hasLogin(req)) {
+            let actions = mobileHelper.getCommentActions(req)
+            if(actions && actions[commentId]) {
+                switch(actions[commentId]) {
+                    case 4: {
+                        //dislike
+                        likes -= -1
+                        customRating = -11
+                        break;
+                    }
+                    case 5: {
+                        //like
+                        likes += 1
+                        customRating = 1
+                        break;
+                    }
+                }
+            }
+        }
+
+        // hearted/pinned states
+        let additionalContentHeader = []
+        if(comment.pinned) {
+            additionalContentHeader.push(
+                "lang_watch_comment_pinned"
+            )
+        }
+        if(comment.hearted) {
+            additionalContentHeader.push(
+                "lang_watch_comment_hearted_generic"
+            )
+        }
+        if(additionalContentHeader.length == 0) {
+            additionalContentHeader = false;
+        } else {
+            additionalContentHeader = additionalContentHeader.join(" - ")
+            additionalContentHeader = " - " + additionalContentHeader
+        }
+
+        // avatars?
+        function handleCommentAvatar(link) {
+            if(flags.includes("enable_comment_avatars") && link) {
+                let flag = flags.split("enable_comment_avatars")[1]
+                                .split(";")[0].split(":")[0].substring(0,1);
+                switch(flag) {
+                    case "2": {
+                        return {"link": link, "placement": 2}
+                    }
+                    case "1":
+                    default: {
+                        return {"link": link, "placement": 1}
+                    }
+                }
+                return;
+            }
+            return null;
+        }
+
+        let trueDate = false;
+        if(comment.date
+        && flags.includes("watch_modern_features")) {
+            try {
+                trueDate = yt2009.languageHandleUploadDate(
+                    yt2009_utils.dateFormat(comment.date), req
+                )
+            }
+            catch(error){}
+        }
+
+        let attachmentUrl = null;
+        if(comment.attachmentUrl
+        && flags.includes("comments_attachments_enable")) {
+            let url = yt2009_utils.saveAvatar(comment.attachmentUrl)
+            if(req.headers.cookie
+            && req.headers.cookie.includes("f_mode=on")) {
+                url = "/fmodecomunitab?i="
+                    + yt2009_utils.fmodeComunitab.assign(url)
+                return;
+            } else {
+                url = "/avatar_wait?av=" + url
+            }
+            attachmentUrl = url;
+        }
 
         let commentHTML = yt2009_templates.videoComment(
             comment.authorUrl,
@@ -1884,7 +2503,14 @@ app.get("/get_more_comments", (req, res) => {
             flags,
             true,
             likes,
-            commentId
+            commentId,
+            comment.r,
+            (flags.includes("watch_modern_features")
+            ? additionalContentHeader : ""),
+            handleCommentAvatar(comment.authorAvatar),
+            trueDate,
+            attachmentUrl,
+            comment.voiceReplyTranscript
         )
 
         if(customRating == 1) {
@@ -1902,6 +2528,44 @@ app.get("/get_more_comments", (req, res) => {
         comment_html += commentHTML
         
     }
+    
+    // sort based?
+    if((typeof(req.headers.sort) !== "undefined"
+    && req.headers.sort == "1"
+    && req.query.mode == "reload")
+    || (req.headers.cookie
+    && req.headers.cookie.includes("comment_options_sort=1")
+    && req.query.mode == "reload")) {
+        // newest comments
+        req.headers.continuation = yt2009.create_newest_continuation(
+            id, Math.floor(new Date().getTime() / 1000)
+        )
+    } else if((typeof(req.headers.sort) !== "undefined"
+    && req.headers.sort == "0"
+    && req.query.mode == "reload")
+    || (req.headers.cookie
+    && req.headers.cookie.includes("comment_options_sort=0")
+    && req.query.mode == "reload")) {
+        // default (top) comments
+        flags += ":continuation-y"
+        yt2009.get_video_comments(id, (data) => {
+            if(!data || !data.forEach) {
+                res.send("")
+                return;
+            }
+            data.forEach(comment => {
+                addComment(comment)
+            })
+            if(continuation) {
+                comment_html += `;yt_continuation=${continuation}`
+            }
+            if(clientUseExtendedCount) {
+                res.set("x-yt2009-extend-likecount", true)
+            }
+            res.send(yt2009_languages.apply_lang_to_code(comment_html, req))
+        }, flags)
+        return;
+    }
 
     // continuation token based
     if(req.headers.continuation) {
@@ -1912,6 +2576,9 @@ app.get("/get_more_comments", (req, res) => {
                 })
                 if(continuation) {
                     comment_html += `;yt_continuation=${continuation}`
+                }
+                if(clientUseExtendedCount) {
+                    res.set("x-yt2009-extend-likecount", true)
                 }
                 res.send(yt2009_languages.apply_lang_to_code(
                     comment_html, req
@@ -1928,6 +2595,9 @@ app.get("/get_more_comments", (req, res) => {
         })
         if(continuation) {
             comment_html += `;yt_continuation=${continuation}`
+        }
+        if(clientUseExtendedCount) {
+            res.set("x-yt2009-extend-likecount", true)
         }
         res.send(yt2009_languages.apply_lang_to_code(comment_html, req))
     })
@@ -1956,8 +2626,19 @@ app.get("/comment_get_replies", (req, res) => {
                      .split("global_flags=")[1]
                      .split(";")[0]
         }
+        if(req.headers.cookie
+        && req.headers.cookie.includes("watch_flags=")) {
+            flags += req.headers.cookie
+                     .split("watch_flags=")[1]
+                     .split(";")[0]
+        }
     }
     catch(error) {}
+    let flash = (
+        req.headers.cookie
+     && req.headers.cookie.includes
+     && req.headers.cookie.includes("f_mode=on")
+    )
     if(!id || !req.headers.continuation
     || !req.headers["original-comment"]) {
         res.sendStatus(400)
@@ -1972,9 +2653,8 @@ app.get("/comment_get_replies", (req, res) => {
                     c.continuation, req.headers["original-comment"]
                 )
             } else {
-                commentsHTML += yt2009_templates.commentReply(c)
+                commentsHTML += yt2009_templates.commentReply(c, flags, flash)
             }
-            
         })
         res.send(yt2009_languages.apply_lang_to_code(commentsHTML, req))
     }, true)
@@ -2003,6 +2683,11 @@ app.get("/api2_rest", (req, res) => {
             yt2009_playlists.apiV1_playlist(req, res)
             break;
         }
+        case "youtube.videos.get_video_token": {
+            res.set("content-type", "application/xml")
+            res.send(yt2009_templates.apiV1_token)
+            break;
+        }
         default: {
             yt2009_warp_swf.get_video(req, res)
             break;
@@ -2027,8 +2712,36 @@ app.get("/embed_api_rest", (req, res) => {
 app.get("/next_awesome", (req, res) => {
     yt2009_warp_swf.get_related(req, res)
 })
+
+let diagnosticWatchCount = 0;
+let hu = false;
 app.get("/get_video", (req, res) => {
-    yt2009_warp_swf.get_flv(req, res)
+    let waitForPchelper = false;
+    if(((req && req.query && req.query.with_pchelper == "1")
+    || (req && req.query && req.query.t == "with_pchelper-1"))
+    && mobileHelper.hasLogin(req)) {
+        waitForPchelper = true;
+        req.usePot = true;
+        let id = req.query.video_id
+        mobileHelper.pullPlayer(req, (data) => {
+            yt2009_exports.extendWrite(
+                "players", id.substring(0,11), data
+            )
+            yt2009_warp_swf.get_flv(req, res)
+        })
+    }
+    if(!waitForPchelper) {
+        yt2009_warp_swf.get_flv(req, res)
+    }
+    if(diagnosticWatchCount == 0) {
+        setTimeout(() => {
+            diagnosticWatchCount = 0;
+        }, (1000 * 60))
+    }
+    diagnosticWatchCount++
+    if(diagnosticWatchCount >= 90) {
+        hu = true;
+    }
 })
 
 
@@ -2154,7 +2867,8 @@ let static_sites = {
     "/wariolandshakeit2008": "wariolandshakeit2008.html",
     "/experiencewii": "wariolandshakeit2008.html",
     "/mh_pc_intro": "mh_pc_intro.html",
-    "/mh_pc_manage": "mh_pc_manage.html"
+    "/mh_pc_manage": "mh_pc_manage.html",
+    "/my_videos_insight": "insight.html"
 }
 for(let site in static_sites) {
     app.get(site, (req, res) => {
@@ -2258,13 +2972,13 @@ virt /account management
 ======
 */
 const accountHTML = fs.readFileSync("../account.html").toString()
-app.get("/account", (req, res) => {
+app.get("/account", (req, res) => {/*
     if(!req.headers.cookie
     || (req.headers.cookie
     && !req.headers.cookie.includes("login_simulate"))) {
         res.redirect("/signin")
         return;
-    }
+    }*/
 
     let fetchesRequired = 0;
     let fetchesCompleted = 0;
@@ -2538,6 +3252,10 @@ app.get("/account", (req, res) => {
     }
 })
 
+app.get("/account_playback", (req, res) => {
+    res.redirect("/account#playback/quality")
+})
+
 app.post("/pchelper_avatar_change", (req, res) => {
     let uploadType = req.body.toString().split(`name="av_type"`)[1]
                         .split("\n--")[0].trim().split("\n").join("");
@@ -2585,7 +3303,6 @@ app.post("/pchelper_avatar_change", (req, res) => {
             // thumbnail from a picked video
             let v = req.body.toString().split(`name="picked_video_still_id"`)[1]
                        .split("\n--")[0].trim().split("\n").join("");
-            const fetch = require("node-fetch")
             fetch(`https://i.ytimg.com/vi/${v}/hq2.jpg`, {
                 "headers": yt2009_constant.headers,
                 "method": "GET"
@@ -2665,6 +3382,7 @@ app.get("/exp_hd", (req, res) => {
     if(!yt2009trusted.isValid(req, res)) return;
     let lower = req.query.video_id.includes("/lower")
     let id = req.query.video_id.substring(0, 11)
+    let forceRedownload = req.query.force_redownload == "1"
     let quality = "720p"
     if((req.headers.cookie
     && req.headers.cookie.includes("hd_1080"))
@@ -2675,79 +3393,15 @@ app.get("/exp_hd", (req, res) => {
     if(quality == "1080p"
     && fs.existsSync(`../assets/${id}-1080p.mp4`)
     && fs.statSync(`../assets/${id}-1080p.mp4`).size < 5
-    && fs.existsSync(`../assets/${id}-720p.mp4`)) {
+    && fs.existsSync(`../assets/${id}-720p.mp4`)
+    && !forceRedownload) {
         res.redirect(`/assets/${id}-720p.mp4?ac=${Math.random()}`)
         return;
     }
 
-    if(config.priv_exp_stream && req.headers.range
-    && yt2009_utils.privExpStreamEligible(req)) {
-        let partSize = (1024 * 1024 * 2)
-        let partSent = false;
-        let fname = `${id}-${quality}`
-        if(yt2009_exports.getStatus(fname) !== 1
-        && quality == "1080p"
-        && yt2009_exports.getStatus(`${id}-720p`)) {
-            fname = `${id}-720p`
-        }
-        let fpath = `../assets/${fname}`
-        let callbackId;
-        let start = 0;
-        let end = -1;
-        let range = req.headers.range
-        if(range && range.includes("bytes=")) {
-            if(!isNaN(parseInt(range.split("bytes=")[1].split("-")[0]))) {
-                start = parseInt(range.split("bytes=")[1].split("-")[0])
-            }
-        }
-        res.status(206)
-        res.set("accept-ranges", "bytes")
-        res.set("content-type", "video/mp4")
-        function sendPart(full) {
-            if(end == -1) {
-                end = start + partSize
-            }
-            res.set(
-                "content-range",
-                "bytes " + start + "-" + (full - 1) + "/" + full
-            )
-            fs.createReadStream(fname, {"start": start, "end": end}).pipe(res)
-
-            if(callbackId) {
-                yt2009_exports.unregisterExtendCallback(callbackId)
-            }
-        }
-        if(yt2009_exports.getStatus(id)
-        && yt2009_exports.getStatus(id) < 2) {
-            console.log("// incomplete download HD")
-            callbackId = yt2009_exports.registerExtendCallback(
-                "verboseDownloadProgress", fname, () => {
-                    // download state changed
-                    let s = yt2009_exports.read().verboseDownloadProgress[fname]
-                    console.log(s)
-
-                    end = start + partSize
-
-                    if(s.type == "DASH"
-                    && s.state == "MERGE_STARTED"
-                    && fs.existsSync(fpath)
-                    && fs.statSync(fpath).size >= start + end + (512 * 1024)
-                    && !partSent) {
-                        // ready to send part
-                        let fullSize = s.videoFileSize
-                                     + s.audioFileSize
-                                     + (512 * 1024)
-                        console.log("// ready to send part - partially downloaded video: " + start)
-                        sendPart(fullSize)
-                        partSent = true;
-                    }
-                }
-            )
-        }
-    }
-
     if(fs.existsSync(`../assets/${id}-${quality}.mp4`)
-    && fs.statSync(`../assets/${id}-${quality}.mp4`).size > 5) {
+    && fs.statSync(`../assets/${id}-${quality}.mp4`).size > 5
+    && !forceRedownload) {
         res.redirect(`/assets/${id}-${quality}.mp4?ac=${Math.random()}`)
     } else {
         yt2009_utils.saveMp4_android(id, (success) => {
@@ -2777,9 +3431,11 @@ app.get("/get_480", (req, res) => {
     if(!yt2009trusted.isValid(req, res)) return;
     let lower = req.query.video_id.includes("/lower")
     let id = req.query.video_id.substring(0, 11)
+    let forceRedownload = req.query.force_redownload == "1"
     let quality = "480p"
     // callback mp4 if we already have one
-    if(fs.existsSync(`../assets/${id}-${quality}.mp4`)) {
+    if(fs.existsSync(`../assets/${id}-${quality}.mp4`)
+    && !forceRedownload) {
         res.redirect(`/assets/${id}-${quality}.mp4?ac=${Math.random()}`)
     } else {
         yt2009_utils.saveMp4_android(id, (success) => {
@@ -2839,8 +3495,11 @@ let videoProcessEndpoints = [
     "/mobile/create_rtsp",
     "/mp4_144",
     "/http_3gp",
+    "/http_3gp_288",
     "/http_wmv",
-    "/http_xvid"
+    "/http_xvid",
+    "/http_mpeg4",
+    "/http_mpeg4_360"
 ]
 videoProcessEndpoints.forEach(endpoint => {
     app.get(endpoint, (req, res) => {
@@ -2850,6 +3509,10 @@ videoProcessEndpoints.forEach(endpoint => {
         let ct = "video/mp4"
         switch(endpoint) {
             case "/http_3gp": {
+                ct = "video/3gpp"
+                break;
+            }
+            case "/http_3gp_288": {
                 ct = "video/3gpp"
                 break;
             }
@@ -2976,7 +3639,6 @@ app.post("/feeds/api/users/g.a000*", (req, res) => {
     let url = "/feeds/api/users/default" + urlSuffix
     let body = (req.body && req.body.toString()) ? req.body.toString()
                : ""
-    const fetch = require("node-fetch")
     //console.log(body, req.headers, "http://" + config.ip + ":" + config.port + url)
     fetch("http://" + config.ip + ":" + config.port + url, {
         "method": "POST",
@@ -3213,14 +3875,6 @@ if(useMobileHelper) {
 }
 
 
-app.post("/deviceregistration/v1/devices", (req, res) => {
-    yt2009m.staticRegister(req, res)
-})
-app.post("/youtubei/*", (req, res) => {
-    yt2009m.rootHandle(req, res)
-})
-
-
 app.post("/m/appreq/mobilevideo", (req, res) => {
     yt2009_masf.handleRequest(req, res)
 })
@@ -3266,6 +3920,10 @@ blazerEndpoints.forEach(e => {
     })
 })
 app.get("/mobile/blzr/home", (req, res) => {
+    if(!yt2009_utils.isAuthorized(req)) {
+        res.status(401).send({"error": "unauthorized"})
+        return;
+    }
     res.send(yt2009_blazer.homepage())
 })
 app.get("/mobile/blzr/my_account", (req, res) => {
@@ -3281,6 +3939,10 @@ app.get("/mobile/blzr/results", (req, res) => {
     yt2009_blazer.search(req, res)
 })
 app.get("/mobile/blzr/profile", (req, res) => {
+    if(!yt2009_utils.isAuthorized(req)) {
+        res.status(401).send({"error": "unauthorized"})
+        return;
+    }
     // same endpoint is used for things on the channel (videos etc)
     // so check before passing
     switch(req.query.view) {
@@ -3414,22 +4076,10 @@ save clientside playlist for playback
 ======
 */
 app.post("/create_playlist", (req, res) => {
-    let c = true;
     if(!yt2009_utils.isAuthorized(req)) {
         res.status(401).send("")
         return;
     }
-
-    // if this playlist exists, send it with its id
-    let savedPlaylists = require("./cache_dir/playlist_cache_manager").read()
-    for(let playlist in savedPlaylists) {
-        if(savedPlaylists[playlist].custom_rawVideoIds == req.headers.videos) {
-            res.send(playlist)
-            c = false;
-        }
-    }
-
-    if(!c) return;
 
     // metadata
     let videos = req.headers.videos.split(";")
@@ -3484,8 +4134,9 @@ app.post("/create_playlist", (req, res) => {
 
     function sendResponse() {
         playlistObject.videoCount += " videos"
-        require("./cache_dir/playlist_cache_manager")
-        .write(playlistId, playlistObject)
+        require("./cache_dir/playlist_cache_manager").write(
+            playlistId, playlistObject
+        )
         res.send(playlistId)
     }
 })
@@ -3515,6 +4166,11 @@ app.get("/yt2009_recommended", (req, res) => {
     && req.headers.cookie.includes("new_recommended")) {
         disableOld = true;
     }
+    let fakeDates = false;
+    if(req.headers.cookie
+    && req.headers.cookie.includes("fake_dates")) {
+        fakeDates = true;
+    }
     let targetVideos = 20;
     let isRecommendedPage = false;
     let usePaging = false;
@@ -3540,13 +4196,15 @@ app.get("/yt2009_recommended", (req, res) => {
         )
         targetVideos = (listStyle ? hc : (hc * 15))
     }
+    let videoFilters = yt2009_utils.getFilterData(req)
     let processedVideos = 0;
     let videoSuggestions = []
 
     if(usePchelper) {
         let fReq = {
             "headers": req.headers,
-            "targetVids": 100
+            "targetVids": 100,
+            "isPchelper": true
         }
         let fRes = {
             "set":function(name,key){},
@@ -3554,10 +4212,19 @@ app.get("/yt2009_recommended", (req, res) => {
             "send": function(data) {data.split("<entry>").forEach(v => {
                 if(v.includes("<feed xmlns")) return;
                 let id = v.split(`/feeds/api/videos/`)[1].split(`</id>`)[0]
+                          .substring(0,11)
                 let title = v.split(`<title type='text'>`)[1].split("</title>")[0]
-                let creatorName = yt2009_utils.xss(decodeURIComponent(
-                    v.split(`<name>`)[1].split("</name>")[0]
-                ))
+                let creatorName = ""
+                try {
+                    creatorName = yt2009_utils.xss(
+                        v.split("<yt9full>")[1].split("</yt9full>")[0]
+                    )
+                }
+                catch(error) {
+                    creatorName = yt2009_utils.xss(decodeURIComponent(
+                        v.split(`<name>`)[1].split("</name>")[0]
+                    ))
+                }
                 let creatorUrl = "/@" + creatorName
                 if(creatorName.startsWith("UC")) {
                     creatorUrl = "/channel/" + creatorName
@@ -3567,6 +4234,23 @@ app.get("/yt2009_recommended", (req, res) => {
                 let length = yt2009_utils.seconds_to_time(
                     v.split(`<yt:duration seconds='`)[1].split(`'`)[0]
                 )
+                let creatorId = false;
+                try {
+                    creatorId = v.split("<yt9aid>")[1].split("</yt9aid>")[0]
+                    if(creatorId) {
+                        creatorUrl = "/channel/" + creatorId
+                    }
+                }
+                catch(error) {}
+                if(videoFilters.channels.includes(creatorId)
+                || videoFilters.channels.filter(s => {
+                    return creatorName.toLowerCase().includes(s.toLowerCase())
+                })[0]) {
+                    if(config.env == "dev") {
+                        console.log(`filtered ${creatorName} as per settings`)
+                    }
+                    return;
+                }
                 videoSuggestions.push({
                     "o": true,
                     "upload": "",
@@ -3585,6 +4269,8 @@ app.get("/yt2009_recommended", (req, res) => {
         }
         return;
     }
+
+    res.set("cache-control", "no-store")
 
     let baseVids = req.headers.ids.split(",").slice(0, 3)
     yt2009.bulk_get_videos(baseVids, () => {
@@ -3619,6 +4305,22 @@ app.get("/yt2009_recommended", (req, res) => {
                     "",
                     (html, rawData) => {
                         rawData.forEach(video => {
+                            let creatorId = ""
+                            if(video.creatorUrl.includes("/channel/")) {
+                                creatorId = video.creatorUrl
+                                                 .split("/channel/")[1]
+                            }
+                            if(videoFilters.channels.includes(creatorId)
+                            || videoFilters.channels.filter(s => {
+                                return video.creatorName.toLowerCase().includes(
+                                    s.toLowerCase()
+                                )
+                            })[0]) {
+                                if(config.env == "dev") {
+                                    console.log(`filtered ${creatorName} as per settings`)
+                                }
+                                return;
+                            }
                             videoSuggestions.push(video)
                         })
                         processedVideos++;
@@ -3655,14 +4357,24 @@ app.get("/yt2009_recommended", (req, res) => {
             filteredSuggestions.forEach(page => {
                 pagedHTML += yt2009_templates.csRecommendedPagedHeadin(i)
                 page.forEach(video => {
+                    if(videoFilters.videos.includes(video.id)
+                    || videoFilters.videos.filter(s => {
+                        return video.title.toLowerCase().includes(s.toLowerCase())
+                    })[0]) {
+                        if(config.env == "dev") {
+                            console.log(`filtered ${video.id} ${video.title} as per settings`)
+                        }
+                        return;
+                    }
                     pagedHTML += yt2009_templates.videoCell(
                         video.id,
-                        video.title,
+                        yt2009_utils.xss(video.title),
                         req.protocol,
-                        video.creatorName,
+                        yt2009_utils.xss(video.creatorName),
                         video.creatorUrl,
                         video.views,
-                        req, true
+                        req, true,
+                        video.length
                     )
                 })
                 pagedHTML += "</div>"
@@ -3708,6 +4420,7 @@ app.get("/yt2009_recommended", (req, res) => {
         // create and send html of filteredSuggestions
         let response = ""
         filteredSuggestions.forEach(video => {
+            video.o = !fakeDates
             if(isRecommendedPage) {
                 response += yt2009_templates.videoCell(
                     video.id,
@@ -3716,7 +4429,8 @@ app.get("/yt2009_recommended", (req, res) => {
                     video.creatorName,
                     video.creatorUrl,
                     video.views,
-                    req, true
+                    req, true,
+                    video.length
                 )
             } else {
                 if(!listStyle) {
@@ -3903,9 +4617,10 @@ if(fs.existsSync("../wordlist.txt")) {
 }
 
 function pullNewSuggestions(q, callback) {
-    const fetch = require("node-fetch")
     fetch("http://suggestqueries.google.com/complete/search?ds=yt&client=androidyt&hjson=t&oe=UTF-8&q=" + q, {
         "headers": yt2009_constant.headers
+    }).catch(e => {
+        callback("")
     }).then(r => {r.json().then(r => {
         let suggestions = []
         let response = ""
@@ -3928,44 +4643,6 @@ function pullNewSuggestions(q, callback) {
         callback(response)
     })})
 }
-
-/*
-======
-retry video download using a different format id than 18 (360p)
-as sometimes it's not available
-(example: https://www.youtube.com/watch?v=auzfTPp4moA)
-======
-*/
-app.get("/retry_video", (req, res) => {
-    let id = req.query.video_id.substring(0, 11)
-                .replace(/[^a-zA-Z0-9+\-+_]/g, "")
-
-    // check if there actually is a need to retry download
-    if(fs.existsSync(`../assets/${id}.mp4`)
-    && fs.statSync(`../assets/${id}.mp4`).size > 0) {
-        res.redirect(`/assets/${id}.mp4`)
-        return;
-    }
-
-    if(fs.existsSync(`../assets/${id}.mp4`)
-    && fs.statSync(`../assets/${id}.mp4`).size == 0) {
-        fs.unlinkSync(`../assets/${id}.mp4`)
-    }
-
-    // retry if so
-    if(yt2009_exports.getStatus(id)) {
-        // wait for mp4 while it's downloading
-        yt2009_exports.waitForStatusChange(id, () => {
-            try {
-                res.redirect("/assets/" + id + ".mp4")
-            }catch(error) {}
-        })
-        return;
-    }
-    yt2009_utils.saveMp4(id, (path => {
-        res.redirect("/assets/" + id + ".mp4")
-    }))
-})
 
 /*
 ======
@@ -4129,6 +4806,33 @@ app.post("/comment_post", (req, res) => {
         if(pcf.includes("comments_add_youtube")) {
             usePchelper = true;
         }
+    }
+
+    if(mobileHelper
+    && mobileHelper.hasLogin(req)
+    && req.headers["reply-comment-id"]) {
+        mobileHelper.commentReply(
+            req.headers.source.split("v=")[1].substring(0,11),
+            req.headers["reply-comment-id"],
+            req.body.toString(),
+            req,
+            (outputData) => {
+                if(outputData.c && outputData.r) {
+                    let user = yt2009_utils.xss(
+                        req.headers.cookie.split("login_simulate")[1]
+                           .split(":")[0].split(";")[0]
+                    )
+                    res.status(200).send(yt2009_templates.commentReply({
+                        "content": outputData.c,
+                        "authorName": user,
+                        "time": "1 second ago"
+                    }))
+                } else {
+                    res.sendStatus(500)
+                }
+            }
+        )
+        return;
     }
 
     // parse request
@@ -4300,6 +5004,12 @@ app.post("/comment_rate", (req, res) => {
         return;
     }
 
+    // pchelper
+    if(mobileHelper.hasLogin(req)) {
+        mobileHelper.commentRate(req, res)
+        return;
+    }
+
     let displayRating = 0
     if(req.headers.initial
     && !isNaN(req.headers.initial)) {
@@ -4381,8 +5091,11 @@ app.get("/reply_template", (req, res) => {
         .split("\"").join("'")
     )
 
+    let commentId = req.headers["comment-id"]
+                  || Math.floor(Math.random() * 17112023)
+
     res.send(yt2009_templates.replyTemplate(
-        Math.floor(Math.random() * 17112023), video, loginName
+        commentId, video, loginName
     ))
 })
 
@@ -4474,7 +5187,10 @@ app.get("/search_channel", (req, res) => {
                 views,
                 upload,
                 Math.floor(yt2009_utils.bareCount(views) / 150),
-                req.protocol
+                req.protocol,
+                false,
+                (channelFlags.includes("show_times")
+                ? (result.length || result.time) : false)
             )
             i++
         })
@@ -4608,7 +5324,8 @@ app.get("/channel_sort", (req, res) => {
         let i = 1;
         results = results.filter(s => {return !(
             s.badges
-            && s.badges.includes("BADGE_STYLE_TYPE_MEMBERS_ONLY")
+            && (s.badges.includes("BADGE_STYLE_TYPE_MEMBERS_ONLY")
+            || s.badges.includes("BADGE_MEMBERS_ONLY"))
         )})
         results.forEach(result => {
             if(result.continuation) {
@@ -4628,7 +5345,10 @@ app.get("/channel_sort", (req, res) => {
                 views,
                 upload,
                 Math.floor(yt2009_utils.bareCount(views) / 150),
-                req.protocol
+                req.protocol,
+                false,
+                (channelFlags.includes("show_times")
+                ? (result.length || result.time || false) : "")
             )
             i++
         })
@@ -4797,37 +5517,17 @@ near you videos
 let ipDb = false;
 let regionParamTable = false;
 let maxmind;
-if(!fs.existsSync(__dirname + "/GeoLite2-City.mmdb")) {
-    // download ip database
-    let l = `https://github.com/PaddeK/node-maxmind-db/raw/master/test/data/GeoLite2-City.mmdb`
-    console.log("yt2009upgrade: downloading ip-country db for near you")
-    const fetch = require("node-fetch")
-    fetch(l, {
-        "headers": yt2009_constant.headers
-    }).then(r => {
-        r.buffer().then(buffer => {
-            fs.writeFile(`./GeoLite2-City.mmdb`, buffer, () => {
-                dlModule()
-            })
-        })
-    })
-    // download module
-    function dlModule() {
-        console.log("yt2009upgrade: downloading maxmind-db-reader")
-        child_process.exec("npm install maxmind-db-reader",
-        (error, stdout, stderr) => {
-            console.log("yt2009upgrade: setup done")
-            setTimeout(() => {
-                maxmind = require("maxmind-db-reader")
-                ipDb = maxmind.openSync("./GeoLite2-City.mmdb")
-                regionParamTable = require("./location_params.json")
-            }, 150)
-        })
+if(!yt2009_utils.isUnsupportedNode()) {
+    try {
+        maxmind = require("maxmind-db-reader")
+        if(maxmind.openCityDB) {
+            ipDb = maxmind.openCityDB()
+        } else {
+            ipDb = maxmind.openSync("./GeoLite2-City.mmdb")
+        }
+        regionParamTable = require("./location_params.json")
     }
-} else {
-    maxmind = require("maxmind-db-reader")
-    ipDb = maxmind.openSync("./GeoLite2-City.mmdb")
-    regionParamTable = require("./location_params.json")
+    catch(error){}
 }
 
 app.get("/nearyou", (req, res) => {
@@ -4904,7 +5604,7 @@ app.get("/nearyou", (req, res) => {
         region = "US"
     }
     let location = false;
-    let ip = req.ip.replace("::ffff:", "")
+    let ip = yt2009_utils.getIP(req)
     let ipData;
     try {
         ipData = ipDb.getGeoDataSync(ip)
@@ -4912,6 +5612,7 @@ app.get("/nearyou", (req, res) => {
         location = ipData.city.names.en
     }
     catch(error) {
+        console.log(error)
         region = "US"
     }
 
@@ -4951,54 +5652,6 @@ app.get("/nearyou", (req, res) => {
         )
         setTimeout(createSearch, 50)
     }
-
-    /*const fetch = require("node-fetch")
-    let r = encodeURIComponent(region)
-    fetch(`https://www.google.com/earth/rpc/search?q=${r}&ie=utf-8&hl=en`, {
-        "headers": yt2009_constant.headers
-    }).then(r => {r.text().then(r => {
-        r = require("node-html-parser").parse(r)
-        let feature = r.querySelector("feature_id")
-        if(feature) {
-            let location = feature.innerHTML.split(":")[0].replace("0x", "")
-            let featureId = feature.innerHTML.split(":")[1].replace("0x", "")
-            while(location.endsWith("0")) {
-                location = parseInt(location, 16).toString().slice(0, -1)
-            }
-            location = parseInt(location)
-            while(featureId.endsWith("0")) {
-                featureId = parseInt(featureId, 16).toString().slice(0, -1)
-            }
-            featureId = parseInt(featureId)
-            // create protobuf location param
-            const locationParam = require("./proto/locationParam_pb")
-
-            let locationMsg = new locationParam.root()
-            let locationContainer = new locationParam.root.container()
-            locationContainer.setLocation(location)
-            locationContainer.setFeature(featureId)
-            locationMsg.addC(locationContainer)
-
-            try {
-                regionParam = Buffer.from(
-                    locationMsg.serializeBinary()
-                ).toString("base64").split("=").join("")
-                createSearch()
-            }
-            catch(error) {
-                console.log(error)
-                region = initialRegion
-                regionParam = regionParamTable[region] || regionParamTable["US"]
-                createSearch()
-            }
-        } else {
-            // fallback to country search
-            region = initialRegion
-            regionParam = regionParamTable[region] || regionParamTable["US"]
-            createSearch()
-        }
-    })})*/
-    
     function renderVids() {
         let randomVids = []
         while(randomVids.length !== Math.min(videos.length, 8)) {
@@ -5170,6 +5823,7 @@ app.post("/homepage_subscriptions", (req, res) => {
 
     // sort and send
     function presentVids(altData) {
+        let filters = yt2009_utils.getFilterData(req)
         if(!altData || altData.source !== "mobilehelper") {
             if(!subpage) {
                 combinedVideos = combinedVideos.sort(
@@ -5188,6 +5842,25 @@ app.post("/homepage_subscriptions", (req, res) => {
         let vids = (altData && altData.videoSource)
                  ? altData.videoSource
                  : combinedVideos
+
+        vids = vids.filter(s => {
+            let channelUrl = s.author_url || s.creatorUrl || ""
+            let channelId = ""
+            if(channelUrl.includes("channel/")) {
+                channelId = channelUrl.split("channel/")[1]
+            }
+            let channelName = s.author_name || s.creatorName || ""
+            return !(
+                filters.videos.includes(s.id)
+             || filters.videos.filter(vf => {
+                    return s.title.toLowerCase().includes(vf.toLowerCase())
+                })[0]
+             || filters.channels.includes(channelId)
+             || filters.channels.filter(vf => {
+                    return channelName.toLowerCase().includes(vf.toLowerCase())
+                })[0]
+            )
+        })
 
         vids.forEach(v => {
             let tv = JSON.parse(JSON.stringify(v))
@@ -5212,7 +5885,13 @@ app.post("/homepage_subscriptions", (req, res) => {
 app.get("/ver", (req, res) => {
     let wsEnabled = config.disableWs ? false : true
     let wsCon = yt2009_exports.read().masterWs ? true : false
-    res.send(`${version}<br>sync enabled:${wsEnabled}<br>sync connected:${wsCon}`)
+    let verString = [
+        version,
+        "sync enabled:" + wsEnabled,
+        "sync connected:" + wsCon,
+        "hu:" + hu
+    ].join("<br>")
+    res.send(verString)
 })
 
 /*
@@ -5505,26 +6184,7 @@ app.get("/insight_ajax", (req, res) => {
                         countriesParam.push(c)
                     }
                 })
-
-                // slight tints on common countries (na/random parts of asia)
-                /*let rCountries = []
-                reverseContinents["North America"].forEach(c => {
-                    rCountries.push(c)
-                })
-                reverseContinents["Asia"].forEach(c => {
-                    rCountries.push(c)
-                })
-                rCountries.forEach(c => {
-                    if(!countriesParam.includes(c)) {
-                        percentagesParam.push(Math.floor(Math.random() * 10) + 10)
-                        countriesParam.push(c)
-                    }
-                })
                 
-                while(percentagesParam.join().split(",").length > countriesParam.join("").length / 2) {
-                    percentagesParam.shift()
-                }*/
-
                 // render map
                 let mapUrl = [
                     "/chart?cht=t&chs=350x170",
@@ -5550,6 +6210,14 @@ app.get("/insight_ajax", (req, res) => {
 app.get("/chart", (req, res) => {
     if(req.query.chtm == "world") {
         yt2009charts.genWorld(req, res)
+        return;
+    }
+    if(req.query.cht == "bhs") {
+        yt2009charts.genBar(req, res)
+        return;
+    }
+    if(req.query.cht == "intf") {
+        yt2009charts.intGenFillBar(req, res)
         return;
     }
     yt2009charts.gen(req, res)
@@ -5580,6 +6248,18 @@ if(config.auto_maintain) {
         let totalFiles = 0;
         let fileSizes = []
         fs.readdir(__dirname + "/../assets/", (err, data) => {
+            data = data.filter(s => {
+                return (
+                    s.includes(".mp4")
+                 || s.includes(".ogg")
+                 || s.includes(".flv")
+                 || s.includes(".3gp") 
+                 || s.includes(".mp3")
+                 || s.includes(".m4a") 
+                 || s.includes(".wmv")
+                 || s.includes(".avi")
+                )
+            })
             data.forEach(f => {
                 totalFiles++
                 fs.stat(__dirname + "/../assets/" + f, (err, stats) => {
@@ -5661,33 +6341,64 @@ if(config.auto_maintain) {
 thumbnail proxy
 ======
 */
-let thumbnailProxyEndpoints = [
-    "/get_still.php",
-    "/thumb_proxy"
-]
-thumbnailProxyEndpoints.forEach(t => {
-    app.get(t, (req, res) => {
-        if(!req.query.video_id && !req.query.v) {
-            res.sendStatus(400)
+app.get(["/get_still.php", "/thumb_proxy"], function (req, res) {
+    let id = req.query.video_id || req.query.v;
+    if (!id) return res.sendStatus(400);
+    id = id.substring(0, 11).replace(/[^a-zA-Z0-9_-]/g, "");
+    let thumbFile = "hqdefault.jpg";
+    if (["1", "2", "3"].includes(req.query.alt)) {
+        thumbFile = req.query.alt + ".jpg";
+    } else if (req.headers.cookie && req.headers.cookie.includes("autogen_thumbnails")) {
+        thumbFile = "1.jpg";
+    }
+    let proxyReq = https.get({
+        hostname: "i.ytimg.com",
+        port: 443,
+        path: "/vi/" + id + "/" + thumbFile,
+        headers: Object.assign({}, yt2009_constant.headers, {
+            host: "i.ytimg.com"
+        })
+    }, function (upstreamRes) {
+        if (upstreamRes.statusCode < 200 || upstreamRes.statusCode >= 300) {
+            upstreamRes.resume();
+            if (!res.headersSent) {
+                res.sendStatus(upstreamRes.statusCode);
+            }
             return;
         }
-        let id = req.query.video_id || req.query.v;
-        id = id.substring(0, 11)
-               .replace(/[^a-zA-Z0-9+\-+_]/g, "");
-        let thumbFile = "hqdefault.jpg"
-        if(req.headers.cookie
-        && req.headers.cookie.includes("autogen_thumbnails")) {
-            thumbFile = "1.jpg"
+        if (!res.headersSent) {
+            res.status(upstreamRes.statusCode);
+            res.set("content-type", upstreamRes.headers["content-type"] || "image/jpeg");
+            if (upstreamRes.headers["content-length"]) {
+                res.set("content-length", upstreamRes.headers["content-length"]);
+            }
         }
-        const fetch = require("node-fetch")
-        fetch("http://i.ytimg.com/vi/" + id + "/" + thumbFile, {
-            "headers": yt2009_constant.headers
-        }).then(r => {r.buffer().then(rr => {
-            res.set("content-type", "image/jpg")
-            res.send(rr)
-        })})
-    })
-})
+        upstreamRes.pipe(res);
+        upstreamRes.on("error", function () {
+            if (!res.headersSent) {
+                res.sendStatus(502);
+            } else {
+                res.end();
+            }
+        });
+    });
+    proxyReq.setTimeout(8000, function () {
+        proxyReq.abort();
+        if (!res.headersSent) {
+            res.sendStatus(504);
+        }
+    });
+    proxyReq.on("error", function () {
+        if (!res.headersSent && !res.finished) {
+            res.sendStatus(502);
+        }
+    });
+    res.on("close", function () {
+        if (!res.finished) {
+            proxyReq.abort();
+        }
+    });
+});
 
 /*
 ======
@@ -5787,11 +6498,33 @@ app.get("/v/*", (req, res) => {
     res.redirect("/embedF/" + video)
 })
 app.get("/avatar_wait", (req, res) => {
-    if(!yt2009_utils.isAuthorized(req)) {
+    if(!yt2009_utils.isAuthorized(req)
+    && !((req && req.headers && req.headers["user-agent"])
+    && (req.headers["user-agent"].includes("Android")
+    || req.headers["user-agent"].includes("iPhone")
+    || req.headers["user-agent"].includes("iPad")))) {
         res.sendStatus(401)
         return;
     }
-    yt2009m.avatarWait(req, res)
+    if(!req.query.av
+    || !req.query.av.startsWith("/assets/")
+    || (!req.query.av.endsWith(".jpg")
+    && !req.query.av.endsWith(".png"))
+    || req.query.av.includes("..")) {
+        res.sendStatus(400);
+        return;
+    }
+
+    let f = decodeURIComponent(req.query.av)
+    function sendAvatar() {
+        if(req.query.defaultadapt == "1"
+        && yt2009_defaultadapt.use(yt2009_sendfile.abs(f))) {
+            yt2009_sendfile.send(res, "/assets/site-assets/default.png")
+        } else {
+            yt2009_sendfile.send(res, f)
+        }
+    }
+    yt2009_sendfile.waitForFile(req, res, f, sendAvatar)
 })
 
 /*
@@ -5803,9 +6536,22 @@ cfg.ac (merged)
 let exceptions = [
     "uncaughtException", "unhandledRejection"
 ]
+const bugFoundMsg = [
+    `^^^`,
+    ((config.env == "prod" && (!config.tokens
+    || (config.tokens && config.tokens.includes("*"))))
+    ? `this was likely NOT meant to happen!`
+    : `this wasn't likely meant to happen!`),
+    `make sure you're on the latest version of yt2009,`,
+    `if this problem still happens and you're able to`,
+    `reproduce it consistently, check if it has an issue`,
+    `on https://github.com/ftde0/yt2009/issues .`,
+    `if it doesn't, make one!`,
+    `ver: ${version}`
+].join("\n")
 exceptions.forEach(e => {
     process.on(e, (msg) => {
-        console.log(msg)
+        console.log(msg + "\n" + (msg.stack || "") + "\n\n\n" + bugFoundMsg)
     })
 })
 
@@ -5893,10 +6639,12 @@ app.get("/pchelper_related", (req, res) => {
                                .split("global_flags=")[1]
                                .split(";")[0];
     }
+    let filters = yt2009_utils.getFilterData(req)
     let oId = req.query.id;
     let fReq = {
         "originalUrl": "videos/" + oId + "/related",
-        "headers": req.headers
+        "headers": req.headers,
+        "isPchelper": true
     }
     let html = ""
     let fRes = {
@@ -5905,6 +6653,7 @@ app.get("/pchelper_related", (req, res) => {
             if(v.includes("<feed xmlns")
             || !v.includes("/feeds/api/videos")) return;
             let id = v.split(`/feeds/api/videos/`)[1].split(`</id>`)[0]
+                      .substring(0,11)
             let title = v.split(`<title type='text'>`)[1].split("</title>")[0]
             let creatorName = v.split(`<name>`)[1].split("</name>")[0]
             let creatorUrl = "/@" + creatorName
@@ -5923,6 +6672,19 @@ app.get("/pchelper_related", (req, res) => {
             )
             if(v.includes("<yt9full>")) {
                 creatorName = v.split("<yt9full>")[1].split("</yt9full>")[0]
+            }
+            if(filters.videos.includes(id)
+            || filters.videos.filter(s => {
+                return title.toLowerCase().includes(s.toLowerCase())
+            })[0]
+            || filters.channels.includes(creatorId)
+            || filters.channels.filter(s => {
+                return creatorName.toLowerCase().includes(s.toLowerCase())
+            })[0]) {
+                if(config.env == "dev") {
+                    console.log(`filtering ${id} ${title} per settings`)
+                }
+                return;
             }
             html += yt2009_templates.relatedVideo(
                 id, title, req.protocol, length, views,
@@ -6491,235 +7253,18 @@ app.get("/pchelper_insights", (req, res) => {
         res.send(response)
     })
 })
+app.get("/pchelper_channel_polls", (req, res) => {
+    mobileHelper.channelForPolls(req, res)
+})
+app.post("/pchelper_comment_action", (req, res) => {
+    mobileHelper.performCommentAction(req, res)
+})
 
 /*
 ======
 live streams
 ======
 */
-
-let videoStream_players = {}
-app.get("/stream_get_fragment", (req, res) => {
-    const fetch = require("node-fetch")
-    const yt2009signin = require("./yt2009androidsignin")
-    const playerResponsePb = require("./proto/android_player_pb")
-    const androidHeaders = {
-        "accept": "*/*",
-        "accept-language": "en-US,en;q=0.9,pl;q=0.8",
-        "content-type": "application/json",
-        "cookie": "",
-        "x-goog-authuser": "0",
-        "x-origin": "https://www.youtube.com/",
-        "user-agent": "com.google.android.youtube/20.06.39 (Linux; U; Android 14) gzip"
-    }
-
-    if(!yt2009_utils.isAuthorized(req)) {
-        res.sendStatus(401)
-        return;
-    }
-    if(!req.query.video_id || !req.query.type
-    || (req.query.type !== "360" && req.query.type !== "hq"
-    && req.query.type !== "aud")) {
-        res.sendStatus(400)
-        return;
-    }
-    let retryAttempts = 0;
-    function processPlayer() {
-        // process ANDROID player response
-        let qualities = [720, 480, 360, 240, 144]
-        if(req.headers.cookie
-        && req.headers.cookie.includes("hd_1080")) {
-            qualities = [1080, 720, 480, 360, 240, 144]
-        }
-        if(req.query.type == "360") {
-            qualities = [360, 240, 144]
-        }
-        let urls = []
-        let r = videoStream_players[v]
-        if(r.streamingData && r.streamingData.adaptiveFormats) {
-            let usable = []
-            if(req.query.type !== "aud") {
-                usable = r.streamingData.adaptiveFormats.filter(s => {
-                    return (s.url 
-                        && s.videoheight
-                        && qualities.includes(s.videoheight)
-                        && s.mimetype.includes("avc1"))
-                        || (s.url
-                        && s.height
-                        && qualities.includes(s.height)
-                        && s.mimeType.includes("avc1"))
-                })
-                usable = usable.sort((a, b) => {
-                    if(b.videoheight) {
-                        return b.videoheight - a.videoheight;
-                    } else {
-                        return b.height - a.height
-                    }
-                })
-                res.set("content-type", "video/mp4")
-            } else {
-                usable = r.streamingData.adaptiveFormats.filter(s => {
-                    return (s.url
-                        && s.mimetype
-                        && s.mimetype.includes("audio/mp4"))
-                        || (s.url
-                        && s.mimeType
-                        && s.mimeType.includes("audio/mp4"))
-                })
-                usable = usable.sort((a, b) => {
-                    if(b.totalbitrate) {
-                        return b.totalbitrate - a.totalbitrate;
-                    } else {
-                        return b.bitrate - a.bitrate
-                    }
-                })
-                res.set("content-type", "audio/mp4")
-            }
-            usable.forEach(f => {
-                urls.push(f.url)
-            })
-        }
-        if(!urls[0]) {
-            // no valid format
-            res.sendStatus(404)
-            return;
-        }
-        if(req.query.sq) {
-            urls[0] += "&sq=" + req.query.sq
-        }
-        // send stream
-        fetch(urls[0], {
-            "headers": androidHeaders,
-            "method": "GET"
-        }).catch(error => {
-            console.log(error)
-            console.log("^^ retrying!!")
-            // retry request in case of network error
-            retryAttempts++
-            if(retryAttempts <= 5) {
-                processPlayer()
-            } else {
-                res.status(500).send("")
-                return;
-            }
-        }).then(r => {
-            if(r.headers.get("x-sequence-num")) {
-                res.set(
-                    "x-sequence-num",
-                    r.headers.get("x-sequence-num")
-                )
-            }
-            if(r.headers.get("x-head-time-millis")) {
-                res.set(
-                    "x-head-time-millis",
-                    r.headers.get("x-head-time-millis")
-                )
-            }
-            r.body.pipe(res)
-        })
-    }
-    let v = req.query.video_id.substring(0,11)
-    if(yt2009_exports.read().players[v] && !videoStream_players[v]) {
-        let data = yt2009_exports.read().players[v]
-        data.sabrUrl = data.streamingData.serverAbrStreamingUrl;
-        if(data.sabrUrl && data.sabrUrl.includes("expire=")) {
-            data.expiry = parseInt(
-                data.sabrUrl.split("expire=")[1].split("&")[0]
-            ) * 1000
-        } else {
-            data.expiry = Date.now() + (7200 * 1000) // 2 hrs
-        }
-        if(data.expiry) {
-            videoStream_players[v] = data;
-            if(config.env == "dev") {
-                console.log(`initing ${v} live playback with exports cache`)
-            }
-        }
-    }
-    if(videoStream_players[v] && videoStream_players[v].expiry >= Date.now()) {
-        // no need to request new /player
-        processPlayer()
-    } else {
-        if(config.wyjeba_typu_onesie) {
-            yt2009_utils.wyjebaTypuOnesie(v, (data) => {
-                data.sabrUrl = data.streamingData.serverAbrStreamingUrl;
-                if(data.sabrUrl && data.sabrUrl.includes("expire=")) {
-                    data.expiry = parseInt(
-                        data.sabrUrl.split("expire=")[1].split("&")[0]
-                    ) * 1000
-                } else {
-                    data.expiry = Date.now() + (7200 * 1000) // 2 hrs
-                }
-                videoStream_players[v] = data;
-                processPlayer()
-            })
-            return;
-        }
-        let rHeaders = JSON.parse(JSON.stringify(yt2009_constant.headers))
-        rHeaders["user-agent"] = "com.google.android.youtube/20.06.36 (Linux; U; Android 14) gzip"
-        if(yt2009signin.needed() && yt2009signin.getData().yAuth) {
-            let d = yt2009signin.getData().yAuth
-            rHeaders.Authorization = `Bearer ${d}`
-        }
-        rHeaders["Content-Type"] = "application/x-protobuf"
-        rHeaders["x-goog-api-format-version"] = "2"
-        yt2009_utils.craftPlayerProto(v, (pbmsg) => {
-            fetch("https://youtubei.googleapis.com/youtubei/v1/player", {
-                "headers": rHeaders,
-                "method": "POST",
-                "body": pbmsg,
-                "agent": yt2009_utils.createFetchAgent()
-            }).then(r => {r.buffer().then(b => {
-                let resp = playerResponsePb.root.deserializeBinary(b)
-                let formats = resp.toObject().formatsList[0]
-                let bp = {} //bp -- backport
-                let expire = "0"
-                function backportFormat(f) {
-                    let a = JSON.parse(JSON.stringify(f))
-                    a.qualityLabel = f.qualitylabel;
-                    a.bitrate = f.totalbitrate;
-                    a.mimeType = f.mimetype;
-                    if(f.audiotrackList && f.audiotrackList[0]) {
-                        let at = f.audiotrackList[0]
-                        a.audioTrack = {
-                            "label": at.displayname,
-                            "vss_id": at.vssid,
-                            "audioIsDefault": Boolean(at.isdefault)
-                        }
-                    }
-                    if(f.initrangeList) {
-                        a.initRange = f.initrangeList[0]
-                    }
-                    if(f.indexrangeList) {
-                        a.indexRange = f.indexrangeList[0]
-                    }
-                    if(a.url && a.url.includes("expire=")) {
-                        expire = a.url.split("expire=")[1].split("&")[0]
-                    }
-                    return a;
-                }
-                if(!formats) {
-                    res.sendStatus(404)
-                    return;
-                }
-                if(formats.dashformatList) {
-                    if(!bp.streamingData) {
-                        bp.streamingData = {}
-                    }
-                    bp.streamingData.adaptiveFormats = []
-                    formats.dashformatList.forEach(f => {
-                        bp.streamingData.adaptiveFormats.push(
-                            backportFormat(f)
-                        )
-                    })
-                }
-                bp.expiry = parseInt(expire) * 1000
-                videoStream_players[v] = bp;
-                processPlayer()
-            })})
-        })
-    }
-})
 
 app.get("/stream_chat", (req, res) => {
     if(!yt2009_utils.isAuthorized(req)
@@ -6728,12 +7273,11 @@ app.get("/stream_chat", (req, res) => {
         return;
     }
 
-    const fetch = require("node-fetch")
     let v = req.query.video_id.substring(0,11)
 
     if(!req.query.continuation) {
         // if no continuation data, pull and redir
-        fetch(`https://www.youtube.com/youtubei/v1/next`, {
+        fetch(`${hostname}/youtubei/v1/next`, {
             "headers": yt2009_constant.headers,
             "referrer": `https://www.youtube.com/`,
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -6784,7 +7328,7 @@ app.get("/stream_chat", (req, res) => {
     } else {
         body.invalidationPayloadLastPublishAtUsec = req.query.last
     }
-    fetch(`https://www.youtube.com/youtubei/v1/live_chat/get_live_chat`, {
+    fetch(`${hostname}/youtubei/v1/live_chat/get_live_chat`, {
         "headers": yt2009_constant.headers,
         "referrer": `https://www.youtube.com/`,
         "referrerPolicy": "strict-origin-when-cross-origin",
@@ -6864,7 +7408,6 @@ app.get("/stream_current_vc", (req, res) => {
         return;
     }
 
-    const fetch = require("node-fetch")
     let v = req.query.video_id.substring(0,11)
 
     let body = {
@@ -6875,7 +7418,7 @@ app.get("/stream_current_vc", (req, res) => {
         body.continuation = req.query.continuation;
     }
 
-    fetch(`https://www.youtube.com/youtubei/v1/updated_metadata`, {
+    fetch(`${hostname}/youtubei/v1/updated_metadata`, {
         "headers": yt2009_constant.headers,
         "referrer": `https://www.youtube.com/`,
         "referrerPolicy": "strict-origin-when-cross-origin",
@@ -6918,19 +7461,27 @@ yt2009upgrade: updates that can't be applied through git through various reasons
 ======
 */
 
+let tempConstant = JSON.parse(JSON.stringify(yt2009_constant))
 // remove obama video (removed from youtube)
-let obamaVideoObject = yt2009_constant.homepageCache_news.filter(s => s.id == "Z9eId_9n1NM")
+let obamaVideoObject = tempConstant.homepageCache_news.filter(s => s.id == "Z9eId_9n1NM")
 if(obamaVideoObject) {
-    let newNewsCache = yt2009_constant.homepageCache_news.filter(s => s.id !== "Z9eId_9n1NM")
-    yt2009_constant.homepageCache_news = newNewsCache;
-    fs.writeFileSync("./yt2009constants.json", JSON.stringify(yt2009_constant))
+    let newNewsCache = tempConstant.homepageCache_news.filter(s => s.id !== "Z9eId_9n1NM")
+    tempConstant.homepageCache_news = newNewsCache;
+    fs.writeFileSync("./yt2009constants.json", JSON.stringify(tempConstant))
 }
 // remove zombies video (privated)
-let zombiesVideoObject = yt2009_constant.homepageCache_featured.filter(s => s.id == "czWoP7qVNSI")
+let zombiesVideoObject = tempConstant.homepageCache_featured.filter(s => s.id == "czWoP7qVNSI")
 if(zombiesVideoObject) {
-    let newFeaturedCache = yt2009_constant.homepageCache_featured.filter(s => s.id !== "czWoP7qVNSI")
-    yt2009_constant.homepageCache_featured = newFeaturedCache
-    fs.writeFileSync("./yt2009constants.json", JSON.stringify(yt2009_constant))
+    let newFeaturedCache = tempConstant.homepageCache_featured.filter(s => s.id !== "czWoP7qVNSI")
+    tempConstant.homepageCache_featured = newFeaturedCache
+    fs.writeFileSync("./yt2009constants.json", JSON.stringify(tempConstant))
+}
+// remove remember me video (public but unplayable)
+let rmbrVideoObject = tempConstant.homepageCache_film_animation.filter(s => s.id == "4F3voQTg5gQ")
+if(rmbrVideoObject) {
+    let newAnimCache = tempConstant.homepageCache_film_animation.filter(s => s.id !== "4F3voQTg5gQ")
+    tempConstant.homepageCache_film_animation = newAnimCache
+    fs.writeFileSync("./yt2009constants.json", JSON.stringify(tempConstant))
 }
 
 /*
@@ -6952,7 +7503,31 @@ app.get("/sabr_playback", (req, res) => {
     if(req.query.offset && !isNaN(parseInt(req.query.offset))) {
         offset = parseInt(req.query.offset)
     }
-    yt2009sabr.handlePlayer(req.query.pid, offset, req, (result) => {
+    let initTime = 0;
+    if(config.dev_sabr_report_html5_slow_responses) {
+        initTime = Date.now()
+    }
+    if(offset == 0
+    && req.query.pfid
+    && yt2009sabr.hasOngoingFetch(req.query.pfid)
+    && !req.query.force_replayer) {
+        yt2009sabr.hookToOngoingFetch(req.query.pfid, (result) => {
+            onSabrResponse(result)
+        })
+    } else {
+        yt2009sabr.handlePlayer(req.query.pid, offset, req, (result) => {
+            onSabrResponse(result)
+        })
+    }
+    function onSabrResponse(result) {
+        if(config.dev_sabr_report_html5_slow_responses) {
+            let sendTime = Date.now()
+            if(sendTime - initTime >= 12000) {
+                let respTime = sendTime - initTime
+                console.log("slow response time for", req.query.pid, respTime)
+                try{res.set("x-yt2009-slow-response", true)}catch(error){}
+            }
+        }
         if(!result) {
             // smth went wrong
             res.sendStatus(500)
@@ -6986,6 +7561,19 @@ app.get("/sabr_playback", (req, res) => {
                     res.set("x-yt2009-used-itag", result[part])
                     break;
                 }
+                case "hasRedirect": {
+                    // present only if TRUE
+                    res.set("x-yt2009-got-internal-redirect", true)
+                    break;
+                }
+                case "liveHead": {
+					res.set("x-yt2009-live-head", result[part])
+					break;
+				}
+                case "contentLengths": {
+                    console.log(result[part])
+                    break;
+                }
                 default: {
                     let header = `//SPART-"${part}"-CL=${result[part].length}//`
                     resp = Buffer.concat([
@@ -7003,7 +7591,11 @@ app.get("/sabr_playback", (req, res) => {
             partCount
         )
         res.send(resp)
-    })
+    }
+})
+
+app.get("/dash_playback", (req, res) => {
+    yt2009.dashPlaybackHandler(req, res)
 })
 
 /*
@@ -7087,7 +7679,6 @@ app.post("/my_profile_theme_post", (req, res) => {
         return;
     }
 
-    const fetch = require("node-fetch")
     fetch("http://orzeszek.website:4091/upload_raw", {
         "method": "POST",
         "body": file
@@ -7142,7 +7733,6 @@ app.get("/cbg_proxie", (req, res) => {
         res.sendStatus(400)
         return;
     }
-    const fetch = require("node-fetch")
     let url = [
         "http://orzeszek.website:4091",
         "/get_file?file_id=" + req.query.id
@@ -7168,6 +7758,23 @@ app.get("/minipicty", (req, res) => {
         return;
     }
 
+    function serveAvatar(avatar) {
+        if(!yt2009_sendfile.isValidAssetUrl(avatar)) {
+            yt2009_sendfile.send(res, "/assets/site-assets/default.png", {"vary": "Cookie"})
+            return;
+        }
+        function sendAvatar() {
+            if(req.headers.cookie
+            && req.headers.cookie.includes("default_avataradapt")
+            && yt2009_defaultadapt.use(yt2009_sendfile.abs(avatar))) {
+                yt2009_sendfile.send(res, "/assets/site-assets/default.png", {"vary": "Cookie"})
+            } else {
+                yt2009_sendfile.send(res, avatar, {"vary": "Cookie"})
+            }
+        }
+        yt2009_sendfile.waitForFile(req, res, avatar, sendAvatar)
+    }
+
     yt2009_channels.main({
         "path": "/channel/" + req.query.channel,
         "headers": req.headers,
@@ -7176,13 +7783,42 @@ app.get("/minipicty", (req, res) => {
     {"send": function(data) {
         try {
             if(data && data.avatar) {
-                res.redirect(data.avatar)
+                serveAvatar(data.avatar)
             } else {
-                res.redirect("/assets/site-assets/default.png")
+                yt2009_sendfile.send(res, "/assets/site-assets/default.png", {"vary": "Cookie"})
             }
         }
         catch(error) {
             console.log(error)
+        }
+    }}, "", true)
+})
+app.get("/minibanner", (req, res) => {
+    if(!yt2009_utils.isAuthorized(req)) {
+        res.status(401).send("")
+        return;
+    }
+    if(!req.query.channel
+    || req.query.channel.length !== 24
+    || !req.query.channel.startsWith("UC")) {
+        res.status(400).send("")
+        return;
+    }
+
+    yt2009_channels.main({
+        "path": "/channel/" + req.query.channel,
+        "headers": req.headers,
+        "query": {}
+    },
+    {"send": function(data) {
+        let bannerUrl = "/assets/" + (data.newBanner || data.banner)
+        let channelUrl = "/channel/" + req.query.channel
+        if(bannerUrl) {
+            res.send(yt2009_templates.watchBanner(
+                channelUrl, bannerUrl
+            ))
+        } else {
+            res.send("")
         }
     }}, "", true)
 })
@@ -7379,6 +8015,153 @@ app.get("/fmodecomunitab", (req, res) => {
         return;
     }
     yt2009_utils.fmodeComunitab.request(req, res)
+})
+
+/*
+======
+register insight-related endpoints
+======
+*/
+require("./yt2009insight").set(app)
+
+/*
+======
+register storyboard
+======
+*/
+if(fs.existsSync("./yt2009storyboard.js")) {
+    require("./yt2009storyboard").set(app)
+}
+
+/*
+======
+register hype endpoints (hp use_hype_for_homepage)
+======
+*/
+require("./yt2009hype").set(app)
+
+/*
+======
+heatmap (most replayed)
+======
+*/
+app.get("/heatmap_chart", (req, res) => {
+    if(!yt2009_utils.isAuthorized(req)) {
+        res.sendStatus(401)
+        return;
+    }
+    let v = req.query.video_id
+    if(!v) {
+        res.sendStatus(400)
+        return;
+    }
+    v = v.substring(0,11)
+    function parseData(data) {
+        if(data.heatmap) {
+            res.send(yt2009_languages.apply_lang_to_code(
+                `<div class="stats-header">
+                    <b>lang_heatmap_header</b>
+                </div><img src="${data.heatmap}"/>`,
+                req
+            ))
+        } else {
+            res.send(``)
+        }
+    }
+    yt2009.fetch_video_data(v, (data) => {
+        if(data.heatmap !== undefined && data.heatmap !== null) {
+            parseData(data)
+        } else {
+            // repull for fresh data
+            yt2009.fetch_video_data(v, (data) => {
+                parseData(data)
+            }, "", yt2009_utils.get_used_token(req),
+            false, true, true, false)
+        }
+    }, "", yt2009_utils.get_used_token(req),
+    false, false, true, false)
+})
+
+/*
+======
+pchelper save approach 2 (more compatible)
+======
+*/
+app.get("/pchelper_save_cookie", (req, res) => {
+    if(!mobileHelper.hasLogin(req)
+    || !yt2009_utils.isAuthorized(req)) {
+        res.sendStatus(401)
+        return;
+    }
+    if(!req.query.p) {
+        res.sendStatus(400)
+        return;
+    }
+    let p = decodeURIComponent(req.query.p).replace(/[^a-z0-9+\_+:]/g, "")
+    let cookieParams = [
+        `pchelper_flags=${p}; `,
+        `Path=/; `,
+        `Expires=Fri, 31 Dec 2066 23:59:59 GMT`
+    ]
+    res.set("set-cookie", cookieParams.join(""))
+    res.send(`
+        <a href="/mh_pc_manage?r=${Math.random().toString()};">back to pchelper</a>
+        <script>
+            alert("ok");
+            location.href="/mh_pc_manage?r=${Math.random().toString()}";
+        </script>
+    `)
+})
+
+
+/*
+======
+sabr -> HLS adapter register
+======
+*/
+yt2009_hlsadapter.register(app)
+
+/*
+======
+sabr -> FLV adapter register
+======
+*/
+yt2009_flvadapter.set(app)
+
+/*
+======
+playback tracking (pchelper html5)
+======
+*/
+app.get("/playback_progress_report", (req, res) => {
+    yt2009.progressReport(req, res)
+})
+
+
+app.get("/turbocharge_preload", (req, res) => {
+    if(!yt2009_utils.isAuthorized(req)) {
+        res.sendStatus(401)
+        return;
+    }
+    if(!req.headers.cookie
+    || !req.headers.cookie.includes("turbocharge_user_session=")
+    || !req.query.video_id) {
+        res.sendStatus(400)
+        return;
+    }
+    res.sendStatus(204)
+    let tcSession = req.headers.cookie.split(
+        "turbocharge_user_session="
+    )[1].split(";")[0]
+    let highEndDevice = (
+        req.headers.cookie
+     && req.headers.cookie.includes("exp_turbocharge_sabr_hfr")
+    )
+    yt2009_utils.pullBarePlayer(req.query.video_id, (z) => {}, {
+        "perfMode": true,
+        "turbochargeSession": tcSession,
+        "highEndDevice": highEndDevice
+    })
 })
 
 /*

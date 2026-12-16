@@ -12,6 +12,7 @@ const templates = require("./yt2009templates")
 const videostab = require("./yt2009videos")
 const subfeed = require("./yt2009subscriptions")
 const trusted = require("./yt2009trustedcontext")
+const sabr = require("./yt2009sabr")
 
 module.exports = {
     // get homepage
@@ -56,6 +57,10 @@ module.exports = {
     // get video data
     // called on video click within blazer
     "video": function(req, res) {
+        if(!utils.isAuthorized(req)) {
+            res.status(401).send({"error": "unauthorized"})
+            return;
+        }
         let id = req.query.v
         if(!id) {
             res.sendStatus(400)
@@ -106,6 +111,10 @@ module.exports = {
                 }
             }
         }
+
+        response.content.video.sabr_url = sabr.initPlaybackSession(
+            id, ["720p", "480p", "360p", "240p", "144p"]
+        )
 
         // fill in the rest after we get true video data
         yt2009html.fetch_video_data(id, (data) => {
@@ -214,6 +223,10 @@ module.exports = {
     // view comments
     // called when the Comments tab is clicked on watchpage
     "get_comments": function(req, res) {
+        if(!utils.isAuthorized(req)) {
+            res.status(401).send({"error": "unauthorized"})
+            return;
+        }
         let id = req.query.v
         if(!id) {
             res.sendStatus(400)
@@ -270,6 +283,10 @@ module.exports = {
 
     // video search!!
     "search": function(req, res) {
+        if(!utils.isAuthorized(req)) {
+            res.status(401).send({"error": "unauthorized"})
+            return;
+        }
         let q = req.query.q
         if(!q) {
             res.sendStatus(400)
@@ -411,6 +428,10 @@ module.exports = {
 
     // browse menu (/videos equivalent)
     "browse": function(req, res) {
+        if(!utils.isAuthorized(req)) {
+            res.status(401).send({"error": "unauthorized"})
+            return;
+        }
         let response = {
             "result": "ok",
             "content": {

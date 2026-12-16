@@ -244,7 +244,9 @@ function initPlayer(parent, fullscreenEnabled) {
             || checkBounds($("#watch-player-div"), mouse_left, mouse_top))
             return;
             setTimeout(function() {
-                mousedown = false;
+                if(fadeControlsEnable) {
+                    mousedown = false;
+                }
 
                 // hide volume if it were to get glitched
                 if(volume_up) {
@@ -279,6 +281,7 @@ function initPlayer(parent, fullscreenEnabled) {
                 if(qsel.className.indexOf(" hid") == -1) {
                     qsel.className += " hid"
                 }
+				removeCtxmenu()
             }
         }, false)
 
@@ -393,7 +396,8 @@ function non_css_anim_add(element, cssProperty, from, to) {
     var ffInconsistent = false;
     if(navigator.userAgent.indexOf("Firefox") !== -1) {
         var ffVersion = 3;
-        if(navigator.userAgent.indexOf("Firefox/") !== -1) {
+        if(navigator.userAgent.indexOf("Firefox/") !== -1
+        && navigator.userAgent.indexOf("Goanna") == -1) {
             ffVersion = navigator.userAgent.split("Firefox/")[1].split(".")[0]
             ffVersion = parseInt(ffVersion)
             if(!isNaN(ffVersion) && ffVersion < 140) {
@@ -466,6 +470,12 @@ function video_show_play_btn() {
 
 function video_play() {
     //console.log("play")
+    if(forceStopVideo) {
+		forceStopVideo = false;
+	}
+    if(vpi) {
+		clearVpi()
+	}
     if(window.sabrData && window.sabrData.fEnd) {
         video.currentTime = 0;
     }
@@ -489,6 +499,13 @@ function video_pause() {
 
 // play/pause
 video.addEventListener("click", function() {
+    if(mainElement.querySelector(".player-context-menu")
+    || window.html5_disable_click_video) {
+        return false;
+    }
+    if(forceStopVideo) {
+		forceStopVideo = false;
+	}
     if(!video.paused) {
         video_pause();
         flash_middle_btn("pause")
@@ -513,7 +530,8 @@ video.addEventListener("pause", function() {
 
 video.addEventListener("play", function() {
     video_show_play_btn()
-    if(window.sabrData && window.sabrData.fEnd) {
+    if((window.sabrData && window.sabrData.fEnd)
+    || (window.dashData && window.dashData.fEnd)) {
         if(window.sabrData.seekedTempArchive
         && Math.floor(window.sabrData.seekedTempArchive) - Math.floor(video.duration) <= 2) return;
         video.currentTime = 0;
@@ -554,15 +572,20 @@ function timeUpdate() {
         $(".html5-loading").className += " hid"
         stopLoadingRototo()
     }
-    if(window.pickrLastState && window.pickrLastState.ongoing) {
+    if((window.pickrLastState && window.pickrLastState.ongoing)
+	|| forceStopVideo) {
         video.pause()
         return;
     }
     if(window.usingModifiers && !window.modifiersAdded) {
         loadModifierTags()
     }
+    if(playingAsLive) {
+        videoStartedPlaying = true;
+    }
     if(playingAsLive
-    || (window.sabrData && window.sabrData.seekToLength)) return;
+    || (window.sabrData && window.sabrData.seekToLength)
+    || animSeekVisualLockout) return;
     elapsedbar.style.width = (video.currentTime / video.duration) * 100 + "%"
     if(video.duration <= video.currentTime) {
         // ??
@@ -570,6 +593,7 @@ function timeUpdate() {
         showEndscreen();
     }
     if(video.buffered && !isNaN(video.duration)) {
+        videoStartedPlaying = true
         try {
             var rIndex = 0;
             if(window.sabrData) {
@@ -640,7 +664,6 @@ function timeUpdate() {
     }
 
     annotation43()
-    videoStartedPlaying = true;
 }
 video.addEventListener("timeupdate", timeUpdate, false)
 
@@ -781,6 +804,18 @@ function adjustSeekbarWidth() {
         )
     }
     endscreenResize()
+    if(window.playerResizeCallback) {
+        var bkTransform = ""
+        if(video.style.transform) {
+            bkTransform = video.style.transform;
+            video.style.transform = ""
+        }
+        window.playerResizeCallback(
+            video.getBoundingClientRect().width,
+            video.getBoundingClientRect().height
+        )
+        video.style.transform = bkTransform
+    }
 }
 
 window.addEventListener("resize", adjustSeekbarWidth, false);
@@ -822,7 +857,7 @@ function mousedownf() {
     mousedown = true;
 }
 
-function mouseup() {
+function mouseup(e) {
     if(window.sabrData && window.sabrData.seekToLength) {
         video.currentTime = window.sabrData.seekToLength
         window.sabrData.seekedTempArchive = window.sabrData.seekToLength
@@ -845,9 +880,15 @@ function videoSeek(e) {
         }, 40)
         $(".seek_btn").className = "seek_btn hovered"
         var offsetX = e.pageX - seekbar.getBoundingClientRect().left;
+        var tc = (offsetX / seekbar.getBoundingClientRect().width)
+                 * video.duration
+        if(e && e.isAnimSeek) {
+            animSeek2(tc, function() {
+                video.currentTime = tc;
+            })
+            return;
+        }
         if(window.sabrData) {
-            var tc = (offsetX / seekbar.getBoundingClientRect().width)
-                     * video.duration
             var elapsedbarWidth = (tc / video.duration) * 100
             elapsedbarWidth = Math.min(elapsedbarWidth, 100)
             elapsedbar.style.width = elapsedbarWidth + "%"
@@ -856,8 +897,7 @@ function videoSeek(e) {
             }
             sabrData.seekToLength = Math.abs(tc);
         } else {
-            video.currentTime = (offsetX / seekbar.getBoundingClientRect().width)
-                                * video.duration
+            video.currentTime = tc
         }
         
     } else {
@@ -865,6 +905,7 @@ function videoSeek(e) {
     }
 }
 
+document.body.addEventListener("mousemove", videoSeek, false)
 seekbar.addEventListener("mousemove", videoSeek, false)
 elapsedbar.addEventListener("mousemove", videoSeek, false)
 loadedbar.addEventListener("mousemove", videoSeek, false)
@@ -875,14 +916,21 @@ elapsedbar.addEventListener("mousedown", mousedownf, false)
 loadedbar.addEventListener("mousedown", mousedownf, false)
 $(".video_controls .seek_btn").addEventListener("mousedown", mousedownf, false)
 
-seekbar.addEventListener("mouseup", mouseup, false)
-elapsedbar.addEventListener("mouseup", mouseup, false)
-loadedbar.addEventListener("mousedown", mousedownf, false)
-$(".video_controls .seek_btn").addEventListener("mouseup", mouseup, false)
+try {
+    window.addEventListener("mouseup", mouseup, false)
+}
+catch(error){
+    seekbar.addEventListener("mouseup", mouseup, false)
+    elapsedbar.addEventListener("mouseup", mouseup, false)
+    loadedbar.addEventListener("mousedown", mousedownf, false)
+    $(".video_controls .seek_btn").addEventListener("mouseup", mouseup, false)
+}
 
 // normal click
 function click_seek(e) {
     mousedownf()
+    if(!e) {e = {}}
+    e.isAnimSeek = true;
     videoSeek(e)
     mouseup()
 }
@@ -915,6 +963,7 @@ volume_btn.addEventListener("mouseover", function() {
         if(qsel.className.indexOf(" hid") == -1) {
             qsel.className += " hid"
         }
+		removeCtxmenu()
     }
     try {
         $(".video_controls .fullscreen").style.backgroundPosition = "0px 0px"
@@ -964,6 +1013,7 @@ $(".timer").addEventListener("mouseover", function() {
         if(qsel.className.indexOf(" hid") == -1) {
             qsel.className += " hid"
         }
+		removeCtxmenu()
     }
 
     mousedown = false;
@@ -989,6 +1039,7 @@ if(document.querySelector(".fullscreen")) {
             if(qsel.className.indexOf(" hid") == -1) {
                 qsel.className += " hid"
             }
+			removeCtxmenu()
         }
 
         non_css_anim_remove(player_add_popout, "bottom", 25, -59)
@@ -1112,11 +1163,48 @@ function animSeek(point, callback) {
     }, 20)
 }
 
+var animSeekVisualLockout = false;
+function animSeek2(targetTime, callback) {
+    if(animSeekVisualLockout) {
+        callback()
+        return;
+    }
+    animSeekVisualLockout = true;
+    // animSeek approach 2 (better for random placements)
+    var ct = video.currentTime;
+    var targetPercent = ((targetTime / video.duration) * 100)
+    var currentPercent = ((ct / video.duration) * 100)
+    var diff = targetPercent - currentPercent
+    var stepIndex = 0
+    var steps = [diff / 3, diff / 3, diff / 6, diff / 6]
+    var x = setInterval(function() {
+        currentPercent += steps[stepIndex];
+        var v = currentPercent.toFixed(1) + "%"
+        $(".progress_container .elapsed").style.width = v;
+        stepIndex++;
+        if(!steps[stepIndex]) {
+            currentPercent = targetPercent;
+            clearInterval(x)
+            v = targetPercent + "%"
+            $(".progress_container .elapsed").style.width = v;
+            setTimeout(function() {
+                animSeekVisualLockout = false;
+            }, 10)
+            callback()
+        }
+    }, 34)
+}
 
 // endscreen
 var videoEnded = false;
 var openSectionIndex = 0;
 function showEndscreen() {
+    setTimeout(function() {
+        if(mainElement.querySelector(".embed-play-btn")) {
+            $(".embed-play-btn").style.display = "none"
+        }
+    }, 10)
+
     var sections = document.querySelectorAll(".endscreen-section")
     videoEnded = true;
     if(video.className && video.className.indexOf("showing-endscreen") == -1) {
@@ -1167,6 +1255,11 @@ function showEndscreen() {
         }
     }, 7500)
     timeouts.push(timeout_switch)
+
+    if(window.watchtimeIdShorthand) {
+        var watchtime = window.watchtimeIdShorthand;
+        sendWatchtimeRequest(watchtime, true)
+    }
 }
 
 function videoNav(id) {
@@ -1175,6 +1268,9 @@ function videoNav(id) {
 
 function videoReplay() {
     //console.log("replay")
+    if(forceStopVideo) {
+		forceStopVideo = false;
+	}
     videoEnded = false;
     video.className = video.className.split(" showing-endscreen").join("")
     $(".endscreen").className = "endscreen hid"
@@ -1327,6 +1423,7 @@ player_add_btn.addEventListener("mouseover", function() {
         if(qsel.className.indexOf(" hid") == -1) {
             qsel.className += " hid"
         }
+		removeCtxmenu()
     }
 }, false)
 
@@ -1418,6 +1515,7 @@ setTimeout(function() {
 }, 1000)
 
 var seekMoveDebounce = false
+var usesStoryboardedSeeker = false;
 var seekbarElements = $(".seek, .elapsed, .loaded, .seek_btn")
 for(var s in seekbarElements) {
     if(seekbarElements[s].className) {
@@ -1432,6 +1530,10 @@ for(var s in seekbarElements) {
             
             var offsetX = e.pageX || e.clientX
             var offsetY = $(".seek").getBoundingClientRect().top - 31
+            if(usesStoryboardedSeeker) {
+                offsetY -= 21
+                offsetX -= 34
+            }
 
             // if someone asks me why 16 i'll tell them idk but it works
             if(mainElement !== document) {
@@ -1442,7 +1544,8 @@ for(var s in seekbarElements) {
                 offsetX -= 16
             }
         
-            $(".seek_time").className = "seek_time"
+            var storyboardSuffix = usesStoryboardedSeeker ? " uses_storyboard" : ""
+            $(".seek_time").className = "seek_time" + storyboardSuffix
             $(".seek_time").style.top = offsetY + "px"
             $(".seek_time").style.left = offsetX + "px"
             
@@ -1466,6 +1569,19 @@ for(var s in seekbarElements) {
                 / seekbar.getBoundingClientRect().width
             ) * duration
             time_hovered = Math.min(time_hovered, duration)
+            if(usesStoryboardedSeeker && storyboardTotalImgs
+            && document.querySelector(".storyboard_sheet")) {
+                var timePerImg = Math.round(video.duration / storyboardTotalImgs)
+                var imageIndex = Math.floor(time_hovered / timePerImg)
+                imageIndex = Math.abs(Math.min(imageIndex, storyboardTotalImgs))
+                var imageRow = Math.floor(imageIndex / storyboardImgsPerRow)
+                var firstImageInRow = storyboardImgsPerRow * imageRow
+                var indexInRow = imageIndex - firstImageInRow
+                var positionY = imageRow * 48
+                var positionX = indexInRow * 64
+                var pos = "-" + positionX + "px" + " " + "-" + positionY + "px"
+                $(".storyboard_sheet").style.backgroundPosition = pos
+            }
             time_hovered = seconds_to_time(Math.floor(time_hovered))
             if(time_hovered.indexOf("-") == 0) {
                 time_hovered = "0:00"
@@ -1955,6 +2071,31 @@ function dbg_stepFrame() {
 
 var annotationsSwitch = $(".player_additions_popout .annotations")
 
+var annotationsPaTooltipTexts = [
+    "Turn on Annotations", "Turn off Annotations",
+    "Annotations are not available"
+]
+var annotationsPaIndex = 0;
+var annotationsPaHovered = false;
+if(annotationsSwitch) {
+    annotationsSwitch.addEventListener("mousemove", function() {
+        annotationsPaHovered = true;
+        setTimeout(function() {
+            if(annotationsPaHovered) {
+                updatePaTooltip(annotationsPaTooltipTexts[annotationsPaIndex])
+                showPaTooltip()
+                paTooltipContainer.style.top = "0px"
+            }
+        }, 500)
+    }, false)
+    function tooltipHide() {
+        hidePaTooltip()
+        annotationsPaHovered = false;
+    }
+    annotationsSwitch.addEventListener("mouseout", tooltipHide, false)
+    annotationsSwitch.addEventListener("click", tooltipHide, false)
+}
+
 function annotationsMain() {
     annotationsEnabled = !annotationsEnabled;
 
@@ -1976,6 +2117,7 @@ function annotationsMain() {
         }, false)
         sizeAnnotationsContainer()
         annotation43()
+        attachContextmenuListener(ac)
     }
 
     if(annotationsEnabled) {
@@ -1999,24 +2141,12 @@ function annotationsMain() {
             if(annotationsExist) {
                 // proper icon if at least 1 annotation
                 annotationsSwitch.className = "annotations"
+                annotationsPaIndex = 1;
             } else {
                 // show paTooltip if no annotations
                 // (use annotationsPaHovered for delay)
-                var annotationsPaHovered = false;
-                annotationsSwitch.addEventListener("mousemove", function() {
-                    annotationsPaHovered = true;
-                    setTimeout(function() {
-                        if(annotationsPaHovered) {
-                            updatePaTooltip("Annotations are not available")
-                            showPaTooltip()
-                            paTooltipContainer.style.top = "0px"
-                        }
-                    }, 500)
-                }, false)
-                annotationsSwitch.addEventListener("mouseout", function() {
-                    hidePaTooltip()
-                    annotationsPaHovered = false;
-                }, false)
+                annotationsPaIndex = 2;
+                annotationsSwitch.className += " unavailable"
             }
 
             // interval for annotations checking
@@ -2049,6 +2179,7 @@ function annotationsMain() {
         }, false)
     } else {
         // turned off annotations, cleanup
+        annotationsPaIndex = 0
         $(".player_additions_popout .annotations")
         .className = "annotations none"
         var s = mainElement.querySelectorAll(
@@ -2065,6 +2196,33 @@ annotationsSwitch.addEventListener("click", annotationsMain, false)
 // captions
 var captionsSwitch = $(".player_additions_popout .cc")
 var ccListLoaded = false;
+
+var paCcTooltipTexts = [
+    "Turn on Captions", "Turn off Captions", "Captions are not available"
+]
+var paCcTooltipTextIndex = 0;
+var captionsPaHovered = false;
+if(captionsSwitch) {
+    captionsSwitch.addEventListener("mousemove", function() {
+        captionsPaHovered = true;
+        setTimeout(function() {
+            if(captionsPaHovered
+            && (!document.querySelector(".captions_popup")
+            || (document.querySelector(".captions_popup")
+            && $(".captions_popup").style.display == "none"))) {
+                updatePaTooltip(paCcTooltipTexts[paCcTooltipTextIndex])
+                showPaTooltip()
+                paTooltipContainer.style.top = "25px"
+            }
+        }, 500)
+    }, false)
+    function tooltipHide() {
+        hidePaTooltip()
+        captionsPaHovered = false;
+    }
+    captionsSwitch.addEventListener("mouseout", tooltipHide, false)
+    captionsSwitch.addEventListener("click", tooltipHide, false)
+}
 
 // main function to fetch available caption languages
 function captionsMain(source) {
@@ -2131,25 +2289,15 @@ function captionsMain(source) {
             }
 
             if(!captionsFound && !audiotracksEnabled) {
-                var captionsPaHovered = false;
-                captionsSwitch.addEventListener("mousemove", function() {
-                    captionsPaHovered = true;
-                    setTimeout(function() {
-                        if(captionsPaHovered) {
-                            updatePaTooltip("Captions are not available")
-                            showPaTooltip()
-                            paTooltipContainer.style.top = "25px"
-                        }
-                    }, 500)
-                }, false)
-                captionsSwitch.addEventListener("mouseout", function() {
-                    hidePaTooltip()
-                    captionsPaHovered = false;
-                }, false)
+                paCcTooltipTextIndex = 2;
+                captionsSwitch.className += " unavailable"
             }
         }, false)
     } else {
         // show ui disabled and remove previous captions
+        if(paCcTooltipTextIndex !== 2) {
+            paCcTooltipTextIndex = 0;
+        }
         $(".player_additions_popout .cc").className += " none"
         $(".captions_popup").style.display = "none"
         var s = document.querySelectorAll(".caption")
@@ -2171,6 +2319,7 @@ function captionsMain(source) {
 
 // place all captions into menu
 function placeCaptions() {
+    paCcTooltipTextIndex = 1;
     var videoId = ""
     if(location.href.indexOf("v=") !== -1) {
         videoId = location.href.split("v=")[1].split("#")[0].split("&")[0]
@@ -2323,6 +2472,10 @@ function loadCaptions(id, language) {
                 }
             }
         }, 50)
+
+        if(window.html5TranscriptCallback) {
+            html5TranscriptCallback(cc)
+        }
     }, false)
 }
 
@@ -2558,7 +2711,12 @@ try {
                 && e.target.nodeName.toLowerCase() !== "textarea"
                 && e.target.nodeName.toLowerCase() !== "input")
                 || !e.target) {
-                    video.currentTime += skipAmount
+                    if(window.sabrData) {
+                        sabrData.skipSource = "ARROW"
+                    }
+                    animSeek2(video.currentTime + skipAmount, function() {
+                        video.currentTime += skipAmount
+                    })
                 }
                 break;
             }
@@ -2568,7 +2726,12 @@ try {
                 && e.target.nodeName.toLowerCase() !== "textarea"
                 && e.target.nodeName.toLowerCase() !== "input")
                 || !e.target) {
-                    video.currentTime -= skipAmount
+                    if(window.sabrData) {
+                        sabrData.skipSource = "ARROW"
+                    }
+                    animSeek2(video.currentTime - skipAmount, function() {
+                        video.currentTime -= skipAmount
+                    })
                 }
             }
         }
@@ -2580,7 +2743,8 @@ catch(error) {}
 setTimeout(function() {
     if(!video.playing && video.buffered.length <= 0
     && !videoStartedPlaying && !window.sabrBase
-    && !window.overrideFallbackC) {
+    && !window.overrideFallbackC
+    && !window.dashData) {
         var src = video.src;
         if(!src) {
             src = video.querySelector("source").getAttribute("src")
@@ -2588,12 +2752,25 @@ setTimeout(function() {
         video.src = src;
     }
 }, 5000)
-// or after 2s if sabr (more just feels unacceptable)
-setTimeout(function() {
-    if(!video.playing && !videoStartedPlaying && window.sabrBase) {
-        requestSabr(0)
-    }
-}, 2000)
+// force it in if not here (sabr)
+var restarterCanceled = false
+function setupVideoRestarter(first) {
+    restarterCanceled = false;
+    setTimeout(function() {
+        if(!video.playing
+        && (first && !videoStartedPlaying)
+        && window.sabrBase && !playingAsLive
+        && !restarterCanceled) {
+            try {
+                sabrData.currentRequest.abort()
+                sabrData.waitingSabrFetch = false;
+            }
+            catch(error) {}
+            requestSabr(0, "FORCE", true)
+        }
+    }, 2000)
+}
+setupVideoRestarter(true)
 
 // video loading sprite on unloaded area
 video.addEventListener("seeking", function(e) {
@@ -2624,7 +2801,7 @@ document.body.addEventListener("keydown", function(e) {
     && e.target.nodeName.toLowerCase() !== "textarea"
     && e.target.nodeName.toLowerCase() !== "input") {
         e.preventDefault();
-        if(video.ended) {
+        if(video.ended || (window.sabrData && window.sabrData.fEnd) || (window.dashData && window.dashData.fEnd)) {
             videoReplay()
             return;
         }
@@ -2655,7 +2832,7 @@ player_add_popout.appendChild(paTooltipContainer)
 
 function updatePaTooltip(text) {
     paTooltipContainer.querySelector("#tooltip-text").innerHTML = text;
-    var approxTextLength = Math.floor(text.length * 5)
+    var approxTextLength = Math.floor(text.length * 5.2)
     paTooltipContainer.querySelector("#tooltip-text-container")
     .style.width = approxTextLength + "px"
     
@@ -2711,7 +2888,7 @@ function showUnrecoverableError(message) {
 
 // patch as LIVE player
 var playingAsLive = false;
-function initAsLive(id) {
+function initAsLive() {
     video.src = ""
     if(!window.MediaSource) {
         showUnrecoverableError(
@@ -2719,169 +2896,72 @@ function initAsLive(id) {
         )
         return;
     }
-    var streamSequence = 0;
-    var iTime = 0;
-    var firstPulled = false;
-    var ms = new MediaSource();
-    var partUrl = "/stream_get_fragment?video_id=" + id
-    var vStream;
-    var aStream;
-    var vFirstAdded = false;
-    var aFirstAdded = false;
-    var vf = false;
-    var af = false;
-    var dbg = false;
-
-    if(dbg) {
-        video.addEventListener("stalled", function() {
-            console.log("dbg/stream/stalled")
-        }, false)
-        video.addEventListener("waiting", function() {
-            console.log("dbg/stream/waiting")
-        }, false)
-        video.addEventListener("suspend", function() {
-            console.log("dbg/stream/suspend")
-        }, false)
-        
-    }
-
-    var lastTimestamp = 0;
-    var lastPaused = false;
-    var liveHeartbeat = setInterval(function() {
-        if(lastTimestamp && video.currentTime == lastTimestamp
-        && !video.paused && !lastPaused && vFirstAdded && aFirstAdded) {
-            // live stuck -- reset!!
-            initAsLive(id)
-            //console.log("dbg/stream/stuck!!")
-        } else {
-            lastTimestamp = video.currentTime;
-            lastPaused = video.paused;
-        }
-    }, 3000)
-
-    video.src = URL.createObjectURL(ms);
-    function rmFar() {
-        // remove too far off segments to avoid exhausted buffer
-        try {
-            if(video.buffered.end(0) && video.buffered.start(0)
-            && video.buffered.end(0) - 120 >= video.buffered.start(0)) {
-                var o = video.buffered.end(0) - 120
-                vStream.remove(0, o)
-                aStream.remove(0, o)
+	// mark live in html5player
+	window.liveHead = 1;
+	window.chunkReceivedCallback = function(partsInResponse) {
+		setTimeout(function() {
+			if(partsInResponse >= 1) {
+				window.liveHead += 1000
+			}
+			requestSabr(window.liveHead)
+		}, 1000)
+	}
+	window.liveInit = function() {
+		setTimeout(function() {
+			window.liveInit = null // only run on first response
+		}, 10)
+		requestSabr(window.liveHead)
+        setTimeout(function() {
+            if(mainElement && mainElement.nodeName == "#document") {
+                recoverStall()
             }
-        }
-        catch(error) {}
-    }
-    function pullBoth() {
-        // actually pull and add fragments
-        if(streamSequence) {
-            streamSequence++
-        }
-        vf = false;af = false;
-        pullPart(false);pullPart(true);
-    }
-    function pullPart(isAudio) {
-        var url = partUrl;
-        if(streamSequence) {
-            url += "&sq=" + streamSequence
-        }
-        if(isAudio) {
-            url += "&type=aud"
-        } else {
-            if(!liveHd) {
-                url += "&type=360"
-            } else {
-                url += "&type=hq"
-            }
-        }
-        var r = new XMLHttpRequest();
-        r.open("GET", url)
-        r.responseType = "arraybuffer"
-        r.send(null)
-    
-        // retry request on network error
-        r.addEventListener("abort", function() {
-            pullPart(isAudio)
-        }, false)
-        r.addEventListener("error", function() {
-            pullPart(isAudio)
-        }, false)
-
-        // append data
-        r.addEventListener("load", function(e) {
-            try {
-                if(!isAudio) {
-                    vStream.appendBuffer(r.response);
-                    if(!vFirstAdded) {
-                        vFirstAdded = true;
-                        if(aFirstAdded) {
-                            video.currentTime = Math.floor(iTime / 1000) + 1
-                            video.play();
-                        }
-                    }
-                    vf = true;
-                    if(vf && af) {
-                        setTimeout(function() {
-                            pullBoth()
-                            rmFar()
-                        }, 500)
-                    }
-                } else {
-                    aStream.appendBuffer(r.response)
-                    if(!aFirstAdded) {
-                        aFirstAdded = true;
-                        if(vFirstAdded) {
-                            video.currentTime = Math.floor(iTime / 1000) + 1
-                            video.play();
-                        }
-                    }
-                   af = true;
-                    if(vf && af) {
-                        setTimeout(function() {
-                            pullBoth()
-                            rmFar()
-                        }, 500)
-                    }
-                }
-            }
-            catch(e) {
-                //console.log(e)
-            }
-        }, false)
-    }
-    // start once ready
-    function readyStart() {
-        vStream = ms.addSourceBuffer("video/mp4; codecs=\"avc1.4D4028\"")
-        aStream = ms.addSourceBuffer("audio/mp4; codecs=\"mp4a.40.2\"")
-        pullBoth()
-    }
-
-    // init -- pull first seq and pull back a little to avoid lag
-    ms.addEventListener("sourceopen", function() {
-        var r = new XMLHttpRequest();
-        r.open("GET", "/stream_get_fragment?video_id=" + id + "&type=aud")
-        r.responseType = "arraybuffer"
-        r.send(null)
-        r.addEventListener("load", function(e) {
-            if(r.getResponseHeader("x-sequence-num")
-            && !firstPulled) {
-                firstPulled = true;
-                streamSequence = parseInt(r.getResponseHeader("x-sequence-num"))
-            }
-            if(r.getResponseHeader("x-head-time-millis")) {
-                iTime = parseInt(r.getResponseHeader("x-head-time-millis"))
-            }
-
-            streamSequence -= 5
-            iTime -= 25
-            readyStart()
-        }, false)
-        playingAsLive = true;
-    }, false)
-
-    // mark live in html5player
+        }, 1000)
+	}
+	var lastTs = 0;
+	function recoverStall() {
+		// stall recovery
+		video.currentTime = video.buffered.start(
+			video.buffered.length - 1
+		) + 0.1
+	}
+	window.sabrLiveHeartbeat = setInterval(function() {
+		if(!video.paused) {
+			var ranges = []
+			var t = 0;
+			var limit = 30;
+			while(t !== video.buffered.length
+			&& t !== limit) {
+				ranges.push([
+					video.buffered.start(t),
+					video.buffered.end(t)
+				])
+				t++
+			}
+			var rangeIndex = ranges.filter(function(s) {
+				return video.currentTime >= s[0]
+					&& video.currentTime <= s[1]
+			})[0]
+			if(rangeIndex) {
+				rangeIndex = ranges.indexOf(rangeIndex)
+				if(lastTs
+				&& video.currentTime == lastTs
+				&& rangeIndex !== (video.buffered.length - 1)) {
+					recoverStall();
+				}
+			}
+			lastTs = video.currentTime;
+		} else if((video.currentTime == 0
+		&& video.buffered.length >= 1)
+		|| (video.buffered.length == 1
+		&& video.currentTime < video.buffered.start(0))) {
+			recoverStall();
+		}
+	}, 2000)
+	playingAsLive = true;
     $(".video_controls .timer").innerHTML = "LIVE"
     $(".progress_container").className += " hid"
+	initAsSabr()
+    window.sabrData.useBytesKeep = false;
 }
 
 
@@ -2928,8 +3008,9 @@ function requestSabr(offset, source, force) {
 	
     function retryRequest(force) {
         sabrData.lastRequestFailCount++
-        if(sabrData.lastRequestFailCount > 3) {
-			if(!videoStartedPlaying) {
+        if((sabrData.lastRequestFailCount > 3 && force)
+        || (sabrData.lastRequestFailCount > 25) && !force) {
+			if(!videoStartedPlaying && !playingAsLive) {
 				var sabrlessUrl = "/watch" + location.href.split("/watch")[1]
 								+ "&unsabr=1";
 				var eMsg = [
@@ -2938,7 +3019,10 @@ function requestSabr(offset, source, force) {
 					'<a href="'+sabrlessUrl+'">load without sabr</a>'
 				].join("")
 				showUnrecoverableError(eMsg)
-			}
+			} else if(playingAsLive) {
+                eMsg = "this live event has stopped."
+				showUnrecoverableError(eMsg)
+            }
             console.warn("last sabr request failed too many times! no recovery")
             return;
         }
@@ -2946,7 +3030,14 @@ function requestSabr(offset, source, force) {
     }
     r.open("GET", url.join(""))
     r.responseType = "arraybuffer"
+    if(offset == 0
+    && document.cookie
+    && document.cookie.indexOf
+    && document.cookie.indexOf("exp_turbocharge") !== -1) {
+        r.setRequestHeader("priority", "u=0")
+    }
     r.send(null)
+    sabrData.currentRequest = r;
     r.addEventListener("timeout", function(e) {retryRequest()}, false)
     r.addEventListener("error", function(e) {retryRequest()}, false)
     r.addEventListener("load", function(e) {
@@ -2987,10 +3078,12 @@ function requestSabr(offset, source, force) {
         if(r.getResponseHeader("x-yt2009-used-itag")
         && mainElement.querySelector(".qualities")) {
             var qs = mainElement.querySelectorAll(".qualities .circle.selected")
-            for(var s in qs) {
-                s = qs[s]
-                if(s.className) {
-                    s.className = "circle"
+            if(qs) {
+                for(var s in qs) {
+                    s = qs[s]
+                    if(s.className) {
+                        s.className = "circle"
+                    }
                 }
             }
 
@@ -3000,7 +3093,7 @@ function requestSabr(offset, source, force) {
             try {
                 mainElement.querySelector(selector).className = "circle selected"
             }
-            catch(error){}
+            catch(error){console.log(error)}
         }
 
         // video mime for custom res
@@ -3038,6 +3131,9 @@ function requestSabr(offset, source, force) {
 			function readyStart() {
 				sabrData.videoMime = r.getResponseHeader("x-yt2009-video-mime")
 				vStream = ms.addSourceBuffer(sabrData.videoMime)
+                if(sabrData.reinitVideoSourceCallback) {
+                    sabrData.reinitVideoSourceCallback(sabrData.videoMime)
+                }
 				aStream = ms.addSourceBuffer(sabrData.audioMime)
 				sabrData.videoBuffer = vStream
 				sabrData.audioBuffer = aStream
@@ -3051,18 +3147,41 @@ function requestSabr(offset, source, force) {
 			}, false)
 		}
 
+        // initial head for sabr lives
+		if(r.getResponseHeader("x-yt2009-live-head")
+		&& window.liveInit) {
+			window.liveHead = parseInt(
+				r.getResponseHeader("x-yt2009-live-head")
+			) - 15000
+		}
+
         // parse x-yt2009-saber
         var partsExtracted = 0;
         var partsInResponse = parseInt(r.getResponseHeader("x-part-count"))
         var s = r.response;
         var cursor = 14 // SABER-START
+        
+		if(window.chunkReceivedCallback) {
+			window.chunkReceivedCallback(partsInResponse)
+		}
+        if(window.liveInit) {
+			window.liveInit()
+			return;
+		}
 
-        if(partsInResponse == 0) {
+
+        if(partsInResponse == 0
+        && !r.getResponseHeader("x-yt2009-got-internal-redirect")) {
             // something might have gone terribly wrong
             retryRequest(true)
             return;
+        } else if(partsInResponse == 0) {
+            sabrData.concurrentRedirectCount++
+            retryRequest()
+            return;
         }
 
+        sabrData.concurrentRedirectCount = 0;
         sabrData.lastRequestFailCount = 0;
 
 		function sabrProcessParts() {
@@ -3090,7 +3209,8 @@ function requestSabr(offset, source, force) {
 					"itag": parseInt(partId.split("-")[0]),
 					"pn": parseInt(partId.split("-")[1]),
 					"data": pdata,
-					"type": ptype
+					"type": ptype,
+                    "plen": plen
 				}
 
 				addToSabrQueue(part)
@@ -3103,6 +3223,21 @@ function requestSabr(offset, source, force) {
 			sabrProcessParts()
 		}
     }, false)
+}
+
+function encodeSabrPref() {
+    if(window.localStorage
+    && window.localStorage.sabrQualityPref
+    && window.btoa) {
+        var serverEncode = btoa(
+            window.localStorage.sabrQualityPref
+        ).split("+").join("-").split("/").join("_").split("=").join("")
+        document.cookie = "server_encoded_sabr_pref=" 
+                        + serverEncode + "; "
+                        + "Path=/; "
+                        + "expires=Fri, 31 Dec 2066 23:59:59 GMT; "
+                        + "SameSite=Lax"
+    }
 }
 
 var sabrInitCount = 0;
@@ -3122,6 +3257,13 @@ function initAsSabr() {
     var aStream;
     video.src = URL.createObjectURL(ms);
 
+    if(sabrData.tempCt) {
+        var ct = sabrData.tempCt;
+        video.currentTime = ct;
+        sabrData.tempCt = null;
+        delete sabrData.tempCt;
+    }
+
     sabrData = {
         "offset": 0,
         "addedSegments": [],
@@ -3132,8 +3274,26 @@ function initAsSabr() {
         "timedCooldown": false,
         "timedSabrFetchAborted": false,
         "lastRequestFailCount": 0,
-        "readAhead": 14,
-        "defaultLongReadaheadSet": false
+        "readAhead": 45,
+        "defaultLongReadaheadSet": false,
+        "concurrentRedirectCount": 0,
+        "videoBufferBytes": 0,
+        "audioBufferBytes": 0,
+        "maxBytesKeepIfUsed": 80000000 //80MB
+    }
+
+    if(navigator.userAgent.indexOf("Firefox/") !== -1) {
+        var ffVersion = navigator.userAgent.split("Firefox/")[1].split(".")[0]
+        ffVersion = parseInt(ffVersion)
+        if(!isNaN(ffVersion) && ffVersion > 80) {
+            sabrData.useBytesKeep = true;
+        }
+    } else if(navigator.userAgent.indexOf("Chrome/") !== -1) {
+        var crVersion = navigator.userAgent.split("Chrome/")[1].split(".")[0]
+        crVersion = parseInt(crVersion)
+        if(!isNaN(crVersion) && crVersion > 80) {
+            sabrData.useBytesKeep = true;
+        }
     }
 	
 	
@@ -3184,7 +3344,7 @@ function initAsSabr() {
         } else {
             window.sabrOriginalExactRes = window.sabrExactRes
         }
-        // sort playable and most compatible configs (avc > vp9 > av1)
+        // sort best configs (vp8 > avc > vp9 > av1)
         window.sabrExactRes = JSON.parse(window.sabrExactRes).filter(
             function(res) {
                 return video.canPlayType(res[4])
@@ -3192,6 +3352,9 @@ function initAsSabr() {
         )
         var addedResolutions = []
         var sabrResTemp = []
+        var vp8Res = window.sabrExactRes.filter(function(res) {
+            return res[4].indexOf("vp8") !== -1
+        })
         var h264Res = window.sabrExactRes.filter(function(res) {
             return res[4].indexOf("avc1") !== -1
         })
@@ -3201,22 +3364,40 @@ function initAsSabr() {
         var av1Res = window.sabrExactRes.filter(function(res) {
             return res[4].indexOf("av01") !== -1
         })
-        h264Res.forEach(function(res) {
-            sabrResTemp.push(res)
-            addedResolutions.push(res[1])
-        })
-        vp9Res.forEach(function(res) {
-            if(addedResolutions.indexOf(res[1]) == -1) {
-                sabrResTemp.push(res)
-                addedResolutions.push(res[1])
-            }
-        })
-        av1Res.forEach(function(res) {
-            if(addedResolutions.indexOf(res[1]) == -1) {
-                sabrResTemp.push(res)
-                addedResolutions.push(res[1])
-            }
-        })
+        var perCodecQualities = {
+            "vp8": vp8Res,
+            "h264": h264Res,
+            "vp9": vp9Res,
+            "av1": av1Res
+        }
+        var codecPreference = ["vp8", "h264", "vp9", "av1"]
+        if(document.cookie
+        && document.cookie.indexOf("sabr_codec_pref") !== -1) {
+            codecPreference = document.cookie
+                              .split("sabr_codec_pref")[1]
+                              .split(";")[0]
+                              .split(":")[0]
+                              .split(",")
+        }
+        function addQualitiesUsingPreference(pref) {
+            pref.forEach(function(c) {
+                try {
+                    perCodecQualities[c].forEach(function(res) {
+                        if(addedResolutions.indexOf(res[1]) == -1
+                        || res[0] == 214 || res[0] == 216) {
+                            sabrResTemp.push(res)
+                            addedResolutions.push(res[1])
+                        }
+                    })
+                }
+                catch(error){}
+            })
+        }
+        addQualitiesUsingPreference(codecPreference)
+        if(sabrResTemp.length == 0 || addedResolutions.length == 0) {
+            // no qualities with selected codec pref, fallback to default
+            addQualitiesUsingPreference(["vp8","h264","vp9","av1"])
+        }
 
         if(typeof(window.useTeneighty) == "undefined") {
             var useTeneighty = (
@@ -3224,12 +3405,6 @@ function initAsSabr() {
                 && (document.cookie.indexOf("hd_1080:") !== -1
                 || document.cookie.indexOf("hd_1080") !== -1)
             )
-        }
-        
-        if(!useTeneighty) {
-            sabrResTemp = sabrResTemp.filter(function(res) {
-                return res[2] <= 720
-            })
         }
 
         window.sabrExactRes = sabrResTemp.sort(function(a,b) {
@@ -3242,7 +3417,9 @@ function initAsSabr() {
         sabrData.respondItag = 1;
 
         // add quality selector to hd button
-        if(mainElement.querySelector(".hq")) {
+        if(mainElement.querySelector(".hq")
+        && (!mainElement.querySelector
+        || !mainElement.querySelector(".quality_selector"))) {
             var qContainer = document.createElement("div")
             qContainer.className = "quality_selector hid"
             var qHeader = document.createElement("h2")
@@ -3252,17 +3429,59 @@ function initAsSabr() {
             qList.className = "qualities"
 
             var moreSpacedPicker = false;
+            var maxSpacePicker = false;
+            var qualityPrefData = {
+                "tier1": [],
+                "tier2": []
+            }
 
             window.sabrExactRes.forEach(function(q) {
+                function adjustHDBtn(cHeight) {
+                    var h = cHeight || q[2]
+                    if(h >= 500 && !sabrHd
+                    && mainElement.querySelector(".hq.hd")
+                    && mainElement.querySelector(".hd.hd")
+                      .className.indexOf(" enabled") == -1) {
+                        sabrHd = true;
+                        mainElement.querySelector(".hq.hd").className = "hq hd enabled"
+                    } else if(h == 480 && !sabrHd
+                    && !mainElement.querySelector(".hq.hd")
+                    && mainElement.querySelector(".hq")
+                    && mainElement.querySelector(".hq")
+                      .className.indexOf(" enabled") == -1) {
+                        sabrHd = true;
+                        mainElement.querySelector(".hq").className = "hq enabled"
+                    } else if(h < 500
+                    && mainElement.querySelector(".hq.hd")
+                    && mainElement.querySelector(".hq.hd.enabled")) {
+                        sabrHd = false;
+                        mainElement.querySelector(".hq.hd").className = "hq hd"
+                    } else if(h < 480
+                    && mainElement.querySelector(".hq")
+                    && mainElement.querySelector(".hq.enabled")) {
+                        sabrHd = false;
+                        mainElement.querySelector(".hq").className = "hq"
+                    }
+                }
+
                 var isSr = false;
                 var srIndicator = false;
                 if(q[5] && q[5].partList) {
                     isSr = !!(q[5].partList.filter(function(s) {
                         return (s.key == "sr" && s.value == "1")
+                            || (s.key == "sr" && s.value == "2")
                     })[0])
                 }
                 if(isSr && !moreSpacedPicker) {
                     moreSpacedPicker = true;
+                }
+                if((isSr &&
+                (q[1].indexOf("p") !== -1
+                && q[1].split("p")[1]
+                && q[1].split("p")[1].length >= 1)
+                && !maxSpacePicker)
+                || q[1].indexOf("HDR") !== -1) {
+                    maxSpacePicker = true;
                 }
                 if(isSr) {
                     var enablesSr = (
@@ -3287,6 +3506,38 @@ function initAsSabr() {
                     srIndicator.appendChild(srIp3)
                 }
                 if(isSr && !enablesSr) return;
+
+                if(window.localStorage
+                && window.localStorage.sabrQualityPref) {
+                    try {
+                        var qualityPref = JSON.parse(
+                            window.localStorage.sabrQualityPref
+                        )
+                        var videoHeight = false;
+                        if(q[0] == qualityPref[0]) {
+                            // perfect match, tier1
+                            qualityPrefData.tier1.push([q[0],q[2]])
+                        } else if(q[1].indexOf(qualityPref[1]) !== -1
+                        || qualityPref[1].indexOf(q[1]) !== -1) {
+                            // resolution match but itag not, tier2
+                            qualityPrefData.tier2.push([q[0],q[2]])
+                        }
+
+
+                        if(qualityPrefData.tier1
+                        && qualityPrefData.tier1.length >= 1) {
+                            sabrData.customVideoItag = qualityPrefData.tier1[0][0]
+							sabrData.initialItagSetDefault = true;
+                            adjustHDBtn(qualityPrefData.tier1[0][1])
+                        } else if(qualityPrefData.tier2
+                        && qualityPrefData.tier2.length >= 1) {
+                            sabrData.customVideoItag = qualityPrefData.tier2[0][0]
+							sabrData.initialItagSetDefault = true;
+                            adjustHDBtn(qualityPrefData.tier2[0][1])
+                        }
+                    }
+                    catch(error){}
+                }
 
                 var hbrIndicator = false;
                 if(q[0] == 214 || q[0] == 216) {
@@ -3324,39 +3575,26 @@ function initAsSabr() {
                 }
                 qElement.appendChild(qName)
                 qElement.onclick = function() {
+                    removeCtxmenu()
                     if(sabrData.lastCustomItag) {
                         sabrData.lastCustomItag = false;
                     }
                     sabrData.customVideoItag = q[0]
-                    requestSabr(Math.floor(video.currentTime * 1000), "FORCE")
-
-
-                    if(q[2] >= 720 && !sabrHd
-                    && mainElement.querySelector(".hq.hd")
-                    && mainElement.querySelector(".hd.hd")
-                      .className.indexOf(" enabled") == -1) {
-                        sabrHd = true;
-                        mainElement.querySelector(".hq.hd").className = "hq hd enabled"
-                    } else if(q[2] == 480 && !sabrHd
-                    && !mainElement.querySelector(".hq.hd")
-                    && mainElement.querySelector(".hq")
-                    && mainElement.querySelector(".hq")
-                      .className.indexOf(" enabled") == -1) {
-                        sabrHd = true;
-                        mainElement.querySelector(".hq").className = "hq enabled"
-                    } else if(q[2] < 720
-                    && mainElement.querySelector(".hq.hd")
-                    && mainElement.querySelector(".hq.hd.enabled")) {
-                        sabrHd = false;
-                        mainElement.querySelector(".hq.hd").className = "hq hd"
-                    } else if(q[2] < 480
-                    && mainElement.querySelector(".hq")
-                    && mainElement.querySelector(".hq.enabled")) {
-                        sabrHd = false;
-                        mainElement.querySelector(".hq").className = "hq"
+                    if(sabrData.currentRequest
+					&& !playingAsLive) {
+                        try {
+                            sabrData.currentRequest.abort()
+                            sabrData.waitingSabrFetch = false;
+                        }
+                        catch(error) {}
                     }
+                    if(!playingAsLive) {
+						requestSabr(Math.floor(video.currentTime * 1000), "FORCE")
+					}
+                    adjustHDBtn()
                 }
                 qElement.oncontextmenu = function(e) {
+                    removeCtxmenu()
                     var playerX = 0;
                     var playerY = 0;
                     if(mainElement.getBoundingClientRect) {
@@ -3365,13 +3603,31 @@ function initAsSabr() {
                     }
                     var x = (e.clientX || e.pageX || 0) - playerX
                     var y = (e.clientY || e.pageY || 0) - playerY
+                    var ctxMenu = document.createElement("div")
+                    ctxMenu.className = "player-context-menu"
+                    ctxMenu.style.left = x + "px"
+                    ctxMenu.style.top = y + "px"
+                    var btn = document.createElement("span")
+                    btn.className = "context-option"
+                    btn.innerHTML = "Set as default"
+                    ctxMenu.appendChild(btn)
+                    btn.addEventListener("click", function() {
+                        window.localStorage.sabrQualityPref = JSON.stringify(q)
+                        try {qElement.click()}
+                        catch(error){}
+                        removeCtxmenu()
+                        encodeSabrPref()
+                    }, false)
+                    mainElement.appendChild(ctxMenu)
                     return false;
                 }
                 qList.appendChild(qElement)
             })
 
-            if(moreSpacedPicker) {
+            if(moreSpacedPicker && !maxSpacePicker) {
                 qContainer.className += " more_space"
+            } else if(maxSpacePicker) {
+                qContainer.className += " max_space"
             }
 
             qContainer.appendChild(qList)
@@ -3394,6 +3650,10 @@ function initAsSabr() {
                 mouseOnHq = false;
             }, false)
 
+            qContainer.addEventListener("click", function(e) {
+                removeCtxmenu()
+            }, false)
+
             qContainer.addEventListener("mouseout", function(e) {
                 var mouse_left = e.pageX || e.clientX;
                 var mouse_top = e.pageY || e.clientY;
@@ -3401,6 +3661,7 @@ function initAsSabr() {
                 || (checkBounds(qContainer, mouse_left, mouse_top)
                 && qContainer.className.indexOf(" hid") == -1)) return;
                 qContainer.className += " hid"
+                removeCtxmenu()
             }, false)
         }
     }
@@ -3413,7 +3674,11 @@ function initAsSabr() {
         aStream = ms.addSourceBuffer(sabrData.audioMime)
         sabrData.videoBuffer = vStream
         sabrData.audioBuffer = aStream
-        requestSabr(0, "TIMED")
+        if(!playingAsLive) {
+			requestSabr(0, "TIMED")
+		} else {
+			requestSabr(Number.MAX_SAFE_INTEGER, "TIMED")
+		}
     }
 
     // init
@@ -3422,20 +3687,31 @@ function initAsSabr() {
     }, false)
 
     // buffer queue
+    var turbocharge = (document.cookie
+    && document.cookie.indexOf
+    && document.cookie.indexOf("exp_turbocharge") !== -1)
+    
     var vbq = setInterval(function() {
         if(sabrData.appendQueue[0]) {
+            if(sabrData.appendCallback) {
+                sabrData.appendCallback(sabrData.appendQueue[0])
+            }
             if(sabrData.appendQueue[0].type == "audio"
             && sabrData.audioBuffer && !sabrData.audioBuffer.updating) {
                 try {
                     sabrData.audioBuffer.appendBuffer(
                         sabrData.appendQueue[0].data
                     )
+                    sabrData.audioBufferBytes += sabrData.appendQueue[0].plen
                 }
                 catch(error) {
-                    console.log("VID", error)
+                    sabrData.tempCt = video.currentTime
                     // try reinit player
                     clearInterval(vbq)
                     initAsSabr()
+                    console.log("SABR playback crash!!! info below")
+                    console.log("VID", error)
+                    console.log("^^reiniting")
                     return;
                 }
                 sabrData.appendQueue.shift()
@@ -3445,36 +3721,69 @@ function initAsSabr() {
                     sabrData.videoBuffer.appendBuffer(
                         sabrData.appendQueue[0].data
                     )
+                    sabrData.videoBufferBytes += sabrData.appendQueue[0].plen
                 }
                 catch(error) {
-                    console.log("AUD", error)
+                    sabrData.tempCt = video.currentTime
+                    // try reinit player
                     clearInterval(vbq)
+                    initAsSabr()
+                    console.log("SABR playback crash!!! info below")
+                    console.log("AUD", error)
+                    console.log("^^reiniting")
+                    return;
                 }
                 sabrData.appendQueue.shift()
             }
         }
-    }, 250)
+    }, turbocharge ? 75 : 250)
 
     // watch for new buffer fetches
     video.addEventListener("timeupdate", function() {
+        if(video.currentTime < 3) {
+            restarterCanceled = true;
+        }
+        if(!sabrData.defaultLongReadaheadSet
+        && video.duration >= (60 * 20)
+        && video.videoHeight <= 720) {
+            sabrData.defaultLongReadaheadSet = true;
+            sabrData.readAhead = 240
+        }
         if(!sabrData.defaultLongReadaheadSet
         && video.duration >= (60 * 3)) {
             sabrData.defaultLongReadaheadSet = true;
-            sabrData.readAhead = 50
-        }
-        if(video.duration >= (60 * 30)) {
-            sabrData.readAhead = 120
+            sabrData.readAhead = 90
         }
 
         if(video.currentTime > 120
         && !sabrData.videoBuffer.updating
-        && !sabrData.audioBuffer.updating) {
+        && !sabrData.audioBuffer.updating
+        && !sabrData.useBytesKeep) {
             // don't keep much backwards buffer to not overfill
             try {
-                sabrData.videoBuffer.remove(0, video.currentTime - 90)
-                sabrData.audioBuffer.remove(0, video.currentTime - 90)
+                sabrData.videoBuffer.remove(0, video.currentTime - 120)
+                sabrData.audioBuffer.remove(0, video.currentTime - 120)
             }
             catch(error){console.log(error)}
+        } else if(sabrData.useBytesKeep) {
+            var t = 2000000
+            if(sabrData.videoBufferBytes - t >= sabrData.maxBytesKeepIfUsed
+            && !sabrData.videoBuffer.updating
+            && video.currentTime > 150) {
+                // clear up buffer
+                try {
+                    sabrData.videoBuffer.remove(0, video.currentTime - 120)
+                }
+                catch(error){console.log(error)}
+            }
+            if(sabrData.audioBufferBytes - t >= sabrData.maxBytesKeepIfUsed
+            && !sabrData.audioBuffer.updating
+            && video.currentTime > 150) {
+                try {
+                    sabrData.audioBuffer.remove(0, video.currentTime - 120)
+                }
+                catch(error){console.log(error)}
+            }
         }
 
         if(sabrData.waitingSabrFetch || sabrData.timedCooldown) return;
@@ -3492,7 +3801,8 @@ function initAsSabr() {
         if(currentRange && ((currentRange.end - c) < sabrData.readAhead
         && (currentRange.end - c) > 0.1
         && !(video.duration - currentRange.end <= 0.3))
-        && !sabrData.appendQueue[0]) {
+        && !sabrData.appendQueue[0]
+        && !playingAsLive) {
             //console.log("pull more sabr", Math.floor(currentRange.end * 1000))
             sabrData.sabrTimedCooldown = true;
             sabrData.waitingSabrFetch = true;
@@ -3535,11 +3845,24 @@ function initAsSabr() {
             return (s.start <= vc && s.end >= vc)
         })
         if(!currentRange[0]) {
+            // force no fetch arrows
+            if(sabrData.skipSource
+            && sabrData.skipSource == "ARROW"
+            && sabrData.currentRequest) {
+                try {
+                    sabrData.currentRequest.abort()
+                }
+                catch(error) {}
+                sabrData.waitingSabrFetch = false;
+            }
             // time not buffered
             if(!sabrData.waitingSabrFetch) {
                 sabrData.waitingSabrFetch = true;
                 sabrData.addedSegments = []
                 requestSabr(Math.floor(vc * 1000), "SEEK")
+                if(vc < 3) {
+                    setupVideoRestarter()
+                }
             } else {
                 // wait for current sabr fetch to end
                 var x = setInterval(function() {
@@ -3548,6 +3871,9 @@ function initAsSabr() {
                         sabrData.addedSegments = []
                         clearInterval(x)
                         requestSabr(Math.floor(vc * 1000), "SEEK")
+                        if(vc < 3) {
+                            setupVideoRestarter()
+                        }
                     }
                 }, 100)
             }
@@ -3563,9 +3889,15 @@ function initAsSabr() {
             }
         }, 1000)
     })
+
+    // make sure server-encoded quality pref is set for turbocharge
+    encodeSabrPref()
 }
 
-function sabrQualityChanged() {
+function sabrQualityChanged(source) {
+	if(source == "HQBTN" && sabrData.initialItagSetDefault) {
+		sabrData.customVideoItag = null;
+	}
     // force refetch for new quality
     sabrData.addedSegments = []
     //v.pause()
@@ -3580,6 +3912,7 @@ function sabrQualityChanged() {
         sabrData.audioBuffer.remove(0,video.duration)
     }
     catch(error) {}
+    sabrData.videoBufferBytes = 0
     sabrData.waitingSabrFetch = false;
     sabrData.timedSabrFetchAborted = true;
     var c = video.currentTime
@@ -3591,7 +3924,9 @@ function sabrQualityChanged() {
         sabrData.customVideoItag = sabrData.lastCustomItag
         sabrData.lastCustomItag = false;
     }
-    requestSabr(Math.floor(c * 1000), "FORCE")
+    if(!playingAsLive) {
+		requestSabr(Math.floor(c * 1000), "FORCE")
+	}
 }
 
 var pickrLastState = {
@@ -3789,7 +4124,7 @@ those can be changed at any time:<br>\
             }
             wf += "exp_sabr:"
             if(addModern) {
-                wf += "watch_modern_features:"
+                wf += "watch_modern_features:exp_turbocharge:"
             }
             document.cookie = " watch_flags=" + wf + "; " 
                               + "Path=/; expires=Fri, 31 Dec 2066 23:59:59 GMT; "
@@ -3800,9 +4135,13 @@ those can be changed at any time:<br>\
                                 + "SameSite=Lax"
             }
             if(remove1080) {
-                var watchFlags = " " + document.cookie
-                                 .split(" watch_flags=")[1]
+                var watchFlags = "";
+                if(document.cookie
+                && document.cookie.indexOf("watch_flags=") !== -1) {
+                    watchFlags = " " + document.cookie
+                                 .split("watch_flags=")[1]
                                  .split(";")[0]
+                }   
                 watchFlags = watchFlags.replace(":hd_1080:", "")
                 watchFlags = watchFlags.replace("hd_1080:", "")
                 watchFlags = watchFlags.replace(":hd_1080", "")
@@ -3811,9 +4150,13 @@ those can be changed at any time:<br>\
                                 + "SameSite=Lax"
             }
             if(removeModern) {
-                var watchFlags = " " + document.cookie
-                                 .split(" watch_flags=")[1]
+                var watchFlags = "";
+                if(document.cookie
+                && document.cookie.indexOf("watch_flags=") !== -1) {
+                    watchFlags = " " + document.cookie
+                                 .split("watch_flags=")[1]
                                  .split(";")[0]
+                }
                 watchFlags = watchFlags.replace(":watch_modern_features:", "")
                 watchFlags = watchFlags.replace("watch_modern_features:", "")
                 watchFlags = watchFlags.replace(":watch_modern_features", "")
@@ -3827,12 +4170,12 @@ those can be changed at any time:<br>\
                                 + "SameSite=Lax"
             }
             if(add1080) {
-                var watchFlags = ""
+                var watchFlags = "";
                 if(document.cookie
                 && document.cookie.indexOf("watch_flags=") !== -1) {
-                    watchFlags = document.cookie
-                                    .split(" watch_flags=")[1]
-                                    .split(";")[0];
+                    watchFlags = " " + document.cookie
+                                 .split("watch_flags=")[1]
+                                 .split(";")[0]
                 }
                 watchFlags += "hd_1080:"
                 document.cookie = "watch_flags=" + watchFlags + "; " 
@@ -3931,8 +4274,8 @@ those can be changed at any time:<br>\
         container.appendChild(titleLabel)
 
         var subtitle = document.createElement("p")
-        subtitle.innerHTML = "as of yt2009 1.22, your browser can now\
-        fully stream<br>videos on watchpages, without the need to store them."
+        subtitle.innerHTML = "your browser can fully stream\
+        <br>videos on watchpages, without the need to store them."
         container.appendChild(subtitle)
 
         var o1 = createOption(
@@ -4230,7 +4573,7 @@ $(".pause_btn").addEventListener("mousemove", function() {
     dropSeek()
 }, false)
 $(".timer").addEventListener("mousemove", dropSeek, false)
-video.addEventListener("mousemove", dropSeek, false)
+//video.addEventListener("mousemove", dropSeek, false)
 
 // rebuild endscreen sections on resizes if needed
 var endscreenCurrentVideoCount = 2;
@@ -4403,4 +4746,897 @@ function handleWatchpagePchelperRelated(r) {
     // TODO
     // playback broke entirely while this was being added soo
     var videos = []
+}
+
+// storyboard
+var storyboardWidth = 0;
+var storyboardHeight = 0;
+var storyboardTotalRows = 0;
+var storyboardImgsPerRow = 0;
+var storyboardTotalImgs = 0;
+function initStoryboard() {
+    if(!window.Uint8Array) return;
+    usesStoryboardedSeeker = true;
+    $(".seek_time").className = "seek_time uses_storyboard hid"
+    var container = document.createElement("div")
+    container.className = "storyboard_container"
+    var image = document.createElement("span")
+    var id = window.currentId || window.currentVideo;
+    if(!id) {
+        if(location.href.indexOf("v=") !== -1) {
+            id = location.href.split("v=")[1].split("#")[0].split("&")[0]
+        } else if(location.href.indexOf("embed/") !== -1) {
+            id = location.href.split("embed/")[1].split("?")[0].split("#")[0]
+        }
+    }
+    function addR() {
+        return "&r=" + Math.random()
+    }
+    image.className = "storyboard_sheet"
+    container.appendChild(image)
+    $(".seek_time").appendChild(container)
+
+    // extract data of storyboard without spec from jpeg header
+    // this works bc 2009 storyboards have constants: jpeg, 64x48 per thumb
+    var r = new XMLHttpRequest();
+    r.open("GET", "/storyboard_fetch?video_id=" + id)
+    r.responseType = "arraybuffer"
+    r.send(null)
+    function padStart(t, length, filler) {
+        if(typeof(t) !== "string") return "";
+        if(t.padStart) {
+            return t.padStart(length,filler)
+        } else {
+            if(t.length < length) {
+                while(t.length !== length) {
+                    t = filler + t
+                }
+            }
+        }
+        return t;
+    }
+    r.addEventListener("load", function(e) {
+        if(r.status >= 400) {
+            usesStoryboardedSeeker = false;
+            $(".seek_time").className = "seek_time hid"
+            container.parentNode.removeChild(container)
+            return;
+        }
+        function readInt(byteLength, customSet, customCursor) {
+            var ownC = customCursor || cursor || 0
+            var ownS = customSet || s;
+            var x = ownS.slice(ownC,ownC+(byteLength||2))
+            var bytes = []
+            for(var i in x) {
+                bytes.push(padStart(x[i].toString("16"), 2, "0"))
+            }
+            bytes = bytes.join("")
+            if(!customCursor) {
+                cursor += byteLength||2
+            }
+            return parseInt(bytes, 16)
+        }
+        var s = new Uint8Array(r.response);
+        function getNextJPEGBlock() {
+            cursor++
+            var headerType = s.slice(cursor,cursor+1)
+            cursor++
+            var headerLength = readInt(2)
+            cursor -= 2
+            var header = s.slice(cursor,cursor+headerLength)
+            cursor += headerLength
+            return {
+                "type": headerType,
+                "data": header
+            }
+        }
+        var cursor = 20;
+        var nearBlocks = []
+        while(nearBlocks.length !== 5) {
+            nearBlocks.push(getNextJPEGBlock())
+        }
+
+        nearBlocks.forEach(function(b) {
+            if(b.type == 192 || b.type == 193 || b.type == 194) {
+                // skip length and precision (3b) and read ints
+                storyboardHeight = readInt(2, b.data, 3)
+                storyboardWidth = readInt(2, b.data, 5)
+                storyboardTotalRows = storyboardHeight / 48
+                storyboardImgsPerRow = storyboardWidth / 64
+                storyboardTotalImgs = storyboardTotalRows * storyboardImgsPerRow
+            }
+        })
+
+        image.style.background = 'url("/storyboard_fetch?video_id=' + id + addR() + '")'
+    }, false)
+}
+try {
+    if(document.cookie
+    && document.cookie.indexOf("use_storyboard") !== -1) {
+        setTimeout(function() {initStoryboard()}, 300)
+    }
+}
+catch(error){}
+
+function removeCtxmenu() {
+    if(mainElement.querySelector(".player-context-menu")) {
+        try {
+            var ctx = mainElement.querySelector(".player-context-menu")
+            ctx.parentNode.removeChild(ctx)
+        }
+        catch(error){}
+    }
+}
+
+// player context menu
+function attachContextmenuListener(element) {
+    var usesModernFeatures = (
+        document.cookie
+     && document.cookie.indexOf
+     && document.cookie.indexOf("watch_modern_features") !== -1
+    )
+    if(!usesModernFeatures) return;
+    var ctxMenuElements = [
+        ["Loop", function() {
+            video.loop = !video.loop
+            if(video.loop) {
+                try {
+                    $(".option-loop").innerHTML = "[x] Loop"
+                }
+                catch(error){}
+            } else {
+                try {
+                    $(".option-loop").innerHTML = "Loop"
+                }
+                catch(error){}
+            }
+            if(window.sabrData) {
+                // playing in sabr
+                if(sabrData.fEndCallback) {
+                    if(video.loop) {
+                        sabrData.ogFendCallback = sabrData.fEndCallback;
+                        sabrData.fEndCallback = function() {
+                            video.currentTime = 0;
+                        }
+                    } else if(sabrData.ogFendCallback) {
+                        sabrData.fEndCallback = sabrData.ogFendCallback;
+                        sabrData.ogFendCallback = null;
+                    } else {
+                        sabrData.fEndCallback = null;
+                    }
+                } else {
+                    sabrData.fEndCallback = function() {
+                        video.currentTime = 0;
+                    }
+                }
+            }
+            if(window.dashData) {
+                // playing in dash
+                if(dashData.fEndCallback) {
+                    if(video.loop) {
+                        dashData.ogFendCallback = dashData.fEndCallback;
+                        dashData.fEndCallback = function() {
+                            video.currentTime = 0;
+                        }
+                    } else if(dashData.ogFendCallback) {
+                        dashData.fEndCallback = dashData.ogFendCallback;
+                        dashData.ogFendCallback = null;
+                    } else {
+                        dashData.fEndCallback = null;
+                    }
+                } else {
+                    dashData.fEndCallback = function() {
+                        video.currentTime = 0;
+                    }
+                }
+            }
+            removeCtxmenu()
+        }]
+    ]
+    if(typeof(video.playbackRate) == "number") {
+		ctxMenuElements.push([
+			"Adjust playback speed", function() {
+				removeCtxmenu()
+				if(!(mainElement
+				&& mainElement.querySelector
+				&& mainElement.querySelector(".video-playback-speed-panel"))) {
+					function handleInput(i) {
+						var speed = parseFloat(i.value.replace(",", "."))
+						if(isNaN(speed)) {
+							i.value = video.playbackRate.toFixed(2) + "x"
+							return;
+						}
+						if(speed >= 4) {
+							speed = 4;
+						}
+						if(speed <= 0) {
+							speed = 0.1
+						}
+						video.playbackRate = speed;
+						i.value = video.playbackRate.toFixed(2) + "x"
+					}
+					var speed = video.playbackRate.toFixed(2) + "x"
+					var psp = document.createElement("div")
+					psp.className = "video-playback-speed-panel"
+					var pspElements = [
+						["span", "close-btn", "[x]", function() {
+							psp.style.display = "none"
+						}],
+						["span", "heading", "Current playback speed"],
+						["input", "speed", "", function() {
+							var p = document.querySelector(
+								".video-playback-speed-panel"
+							)
+							var s = p.querySelector(".speed")
+							s.value = ""
+							if(!p.getAttribute("data-attached")) {
+								p.setAttribute("data-attached", "1")
+								s.addEventListener("keydown", function(e) {
+									if(e.keyCode == 13) {
+										// ENTER
+										handleInput(s)
+									}
+								}, false)
+								s.addEventListener("blur", function() {
+									handleInput(s)
+								}, false)
+							}
+						}, [["type", "text"], ["value", speed]]],
+						["span", "button-adj-left", "", function() {
+							var p = document.querySelector(
+								".video-playback-speed-panel .speed"
+							)
+							var speed = video.playbackRate - 0.25
+							if(speed < 0.25) {
+								speed = 0.25
+							}
+							video.playbackRate = speed;
+							p.value = speed.toFixed(2) + "x"
+						}],
+						["span", "button-adj-right", "", function() {
+							var p = document.querySelector(
+								".video-playback-speed-panel .speed"
+							)
+							var speed = video.playbackRate + 0.25
+							if(speed > 4) {
+								speed = 4
+							}
+							video.playbackRate = speed;
+							p.value = speed.toFixed(2) + "x"
+						}]
+					]
+					pspElements.forEach(function(a) {
+						var el = document.createElement(a[0])
+						el.className = a[1]
+						if(a[2]) {
+							el.innerHTML = a[2]
+						}
+						if(a[3]) {
+							el.addEventListener("click", a[3], false)
+						}
+						if(a[4]) {
+							a[4].forEach(function(att) {
+								el.setAttribute(att[0], att[1])
+							})
+						}
+						psp.appendChild(el)
+					})
+					mainElement.appendChild(psp)
+				}
+				if(mainElement
+				&& mainElement.querySelector
+				&& mainElement.querySelector(".video-playback-speed-panel")) {
+					var p = mainElement.querySelector(
+						".video-playback-speed-panel"
+					);
+					p.style.display = "block"
+				}
+			}
+		])
+	}
+    if(video.requestPictureInPicture) {
+        ctxMenuElements.push([
+            "Enter picture-in-picture", function() {
+                video.requestPictureInPicture()
+                removeCtxmenu()
+            }
+        ])
+    } else if(!document.querySelector(".annotations_container")
+    && navigator.userAgent && navigator.userAgent.indexOf("Firefox/") !== -1) {
+        ctxMenuElements.push([
+            "Enter picture-in-picture", function() {
+                var message = [
+                    "Your browser does not appear to support picture-in-picture",
+                    "via this context menu.",
+                    "You may use SHIFT+[Right click] on the player to enable."
+                ].join(" ")
+                alert(message)
+            }
+        ])
+    }
+    if(navigator.clipboard && navigator.clipboard.writeText) {
+        var id = window.currentId || window.currentVideo;
+        if(!id) {
+            if(location.href.indexOf("v=") !== -1) {
+                id = location.href.split("v=")[1].split("#")[0]
+                             .split("&")[0]
+            } else if(location.href.indexOf("embed/") !== -1) {
+                id = location.href.split("embed/")[1].split("?")[0]
+                             .split("#")[0]
+            }
+        }
+        ctxMenuElements.push(["Copy video URL (www.youtube.com)", function() {
+            navigator.clipboard.writeText(
+                "http://www.youtube.com/watch?v=" + id
+            )
+            removeCtxmenu()
+        }])
+        ctxMenuElements.push(["Copy video URL w/ time (www.youtube.com)", function() {
+            var time = "&t=" + Math.floor(video.currentTime).toString()
+            navigator.clipboard.writeText(
+                "http://www.youtube.com/watch?v=" + id + time
+            )
+            removeCtxmenu()
+        }])
+    }
+    ctxMenuElements.push(["Stats for nerds", function() {
+        removeCtxmenu()
+        function removeSfn() {
+            var p = document.querySelector(".stats-for-nerds").parentNode;
+            p.removeChild(document.querySelector(".stats-for-nerds"))
+        }
+        if(document.querySelector(".stats-for-nerds")) {
+            removeSfn()
+        }
+        function genStatsString() {
+            var s = [
+                "video size: " + video.videoWidth + "x" + video.videoHeight,
+                "volume (0-1): " + video.volume,
+                "sabr: " + !!(window.sabrData),
+				"live: " + playingAsLive
+            ]
+            if(window.dashData) {
+                s.push("dashback: yes (o_o)")
+            }
+			if(playingAsLive) {
+				s.push("live currentTime: " + Math.floor(video.currentTime))
+				s.push("live head: " + window.liveHead)
+			}
+            if(window.sabrData) {
+                var itag = sabrData.customVideoItag || "[auto]"
+                s.push("")
+                s.push("[--sabr log--]")
+                s.push("segments added: " + sabrData.addedSegments.length)
+                s.push("lastRequestFailCount: "+sabrData.lastRequestFailCount)
+                s.push("ended: " + sabrData.fEnd)
+                s.push("user video itag: " + itag)
+                s.push("video mime: " + sabrData.videoMime)
+                s.push("pending fetch: " + sabrData.waitingSabrFetch)
+                if(sabrData.useBytesKeep) {
+                    s.push("total video bytes: " + sabrData.videoBufferBytes)
+                    s.push("total audio bytes: " + sabrData.audioBufferBytes)
+                }
+            }
+            s = s.map(function(e) {
+                return "<span>" + e + "</span>"
+            })
+            return s.join("<br>")
+        }
+        function updateSfn() {
+            e.querySelector("div").innerHTML = genStatsString()
+        }
+        var x = setInterval(function() {
+            if(!document.querySelector(".stats-for-nerds")) {
+                clearInterval(x)
+                return;
+            }
+            updateSfn()
+        }, 100)
+        var e = document.createElement("div")
+        e.className = "stats-for-nerds"
+        e.innerHTML = "<p class=\"sfn-close-btn\">[x]</p><div></div>"
+        mainElement.appendChild(e)
+        e.querySelector(".sfn-close-btn").onclick = function() {
+            removeSfn()
+        }
+    }])
+    element.oncontextmenu = function(e) {
+        var addedOptions = 0;
+        removeCtxmenu()
+        var playerX = 0;
+        var playerY = 0;
+        if(mainElement.getBoundingClientRect) {
+            playerX = Math.floor(mainElement.getBoundingClientRect().left)
+            playerY = Math.floor(mainElement.getBoundingClientRect().top)
+        }
+        var x = (e.clientX || e.pageX || 0) - playerX
+        var y = (e.clientY || e.pageY || 0) - playerY
+        var ctxMenu = document.createElement("div")
+        ctxMenu.className = "player-context-menu multiple-options"
+        ctxMenu.style.left = x + "px"
+        ctxMenu.style.top = y + "px"
+        ctxMenuElements.forEach(function(e) {
+            if(addedOptions >= 1) {
+                var hr = document.createElement("hr")
+                ctxMenu.appendChild(hr)
+            }
+            var btn = document.createElement("span")
+            var optionClass = e[0].split(" ").join("").toLowerCase()
+            btn.className = "context-option option-" + optionClass
+            btn.innerHTML = e[0]
+            switch(optionClass) {
+                case "loop": {
+                    if(video.loop) {
+                        btn.innerHTML = "[x] " + e[0]
+                    }
+                    break;
+                }
+            }
+            ctxMenu.appendChild(btn)
+            btn.addEventListener("click", e[1], false)
+            addedOptions++
+        })
+        mainElement.appendChild(ctxMenu)
+        return false;
+    }
+    element.addEventListener("click", function(e) {
+        if(mainElement.querySelector(".player-context-menu")) {
+            removeCtxmenu()
+            if(e && e.preventDefault) {
+                e.preventDefault()
+            }
+            return false;
+        }
+    }, false)
+    $(".video_controls").addEventListener("click", function() {
+        removeCtxmenu()
+    }, false)
+    $(".video_controls").addEventListener("mouseover", function() {
+        removeCtxmenu()
+    }, false)
+}
+attachContextmenuListener(video)
+
+
+// custom media keys with watch_modern_features (<, >, j, k, l)
+// vpi -- video pause interval
+var forceStopVideo = false;
+var vpi = false;
+var vpiData = {
+	"initialVolume": 1
+}
+function initVpi() {
+	if(vpi) return;
+	vpiData.initialVolume = video.volume;
+	vpi = setInterval(function() {
+		video.muted = true
+		video.volume = 0;
+		video.paused = true;
+		video.pause()
+	}, 1)
+}
+function clearVpi() {
+	clearInterval(vpi)
+	vpi = false;
+	video.muted = false;
+	video.volume = vpiData.initialVolume;
+}
+if(document.cookie
+&& document.cookie.indexOf("watch_modern_features") !== -1) {
+	function isFocusedOnVideo(e) {
+		return ((e.target
+        && e.target.nodeName.toLowerCase() !== "textarea"
+        && e.target.nodeName.toLowerCase() !== "input")
+		|| !e.target)
+	}
+    function skipToPercentage(v) {
+        var targetTime = Math.floor((video.duration / 100) * v)
+        animSeek2(targetTime, function() {
+            video.currentTime = targetTime;
+        })
+    }
+	mainElement.addEventListener("keydown", function(e) {
+        if(!isFocusedOnVideo(e) || e.ctrlKey) return;
+        var key = e.keyCode
+        var numpadBindings = {
+            45: 48,
+            35: 49,
+            40: 50,
+            34: 51,
+            37: 52,
+            12: 53,
+            39: 54,
+            36: 55,
+            38: 56,
+            33: 57
+        }
+        if(numpadBindings[key] && e.location) {
+            key = numpadBindings[key]
+        }
+        if(key && key >= 48 && key <= 57 && !playingAsLive) {
+            // 0-9 keyboard numbers
+            var percentage = (key - 48) * 10
+            skipToPercentage(percentage)
+        }
+        switch(key) {
+            // <
+            case 188: {
+                forceStopVideo = true;
+				initVpi()
+				video.currentTime -= 0.03
+                break;
+            }
+            // >
+            case 190: {
+                forceStopVideo = true;
+				initVpi()
+				video.currentTime += 0.03
+				break;
+            }
+			// j
+			case 74: {
+                animSeek2(video.currentTime - 10, function() {
+                    video.currentTime -= 10
+                })
+				break;
+			}
+			// k
+			case 75: {
+                if(!video.paused) {
+					video_pause();
+					flash_middle_btn("pause")
+				} else {
+					video_play();
+					flash_middle_btn("play")
+				}
+				break;
+			}
+			// l
+			case 76: {
+                animSeek2(video.currentTime + 10, function() {
+                    video.currentTime += 10
+                })
+				break;
+			}
+        }
+    }, false)
+}
+
+// clickable flashing btns
+if(document.querySelector(".flashing-btn")) {
+    try {
+        $(".flashing-btn.pause").addEventListener("click", function() {
+            video_play()
+            flash_middle_btn("play")
+        }, false)
+        $(".flashing-btn.play").addEventListener("click", function() {
+            video_pause()
+            flash_middle_btn("pause")
+        }, false)
+    }
+    catch(error){}
+}
+
+// history tracking
+var lastWatchtimeStatus = 0;
+function sendWatchtimeRequest(watchtime, final) {
+    var trackingBaseUrl = "/playback_progress_report?pid="
+    var wrurl = [
+        trackingBaseUrl + watchtime,
+        "&rt=" + Date.now(),
+        "&st=" + video.currentTime.toFixed(1),
+        "&state=" + (video.paused ? "paused" : "playing")
+    ]
+    if(final) {
+        wrurl.push("&final=1")
+    }
+    wrurl = wrurl.join("")
+    var wr = new XMLHttpRequest();
+    wr.open("GET", wrurl)
+    wr.send(null)
+    wr.addEventListener("load", function() {
+        lastWatchtimeStatus = wr.status;
+    }, false)
+}
+setTimeout(function() {
+    if(window.watchtimeIdShorthand && window.playbackIdShorthand) {
+        var trackingBaseUrl = "/playback_progress_report?pid="
+        var watchtime = window.watchtimeIdShorthand;
+        var playback = window.playbackIdShorthand;
+
+        var pr = new XMLHttpRequest();
+        pr.open(
+            "GET", trackingBaseUrl + playback + "&rt=" + Date.now()
+        )
+        pr.send(null)
+        
+        var temporaryDisableSend = true; // to be further tracked
+        // why doesn't work
+        var s = setInterval(function() {
+            if(lastWatchtimeStatus >= 400
+            || (window.sabrData && window.sabrData.fEnd)
+            || (window.dashData && window.dashData.fEnd)
+            || video.ended
+            || temporaryDisableSend) {
+                // server errors, prevent further requests
+                clearInterval(s)
+                return;
+            }
+            if(video.paused) return;
+            sendWatchtimeRequest(watchtime)
+        }, 10000)
+    }
+}, 10)
+
+// dash fallback
+function initAsDash() {
+    var ms = new MediaSource();
+    var dashBase = "/dash_playback"
+    var vStream;
+    var aStream;
+    video.src = URL.createObjectURL(ms);
+    window.dashData = {
+        "videoUrl": "",
+        "audioUrl": "",
+        "chunkingApproach": "url",
+        "videoHeader": null,
+        "audioHeader": null,
+        "rawMs": ms,
+        "appendQueue": [],
+        //"videoTable": staticTableVideo,
+        //"audioTable": staticTableAudio,
+        "readAhead": 50
+    }
+    if(window.hqPlaying && window.playbackIds[2]) {
+        window.dashData.videoUrl = [
+            dashBase,
+            "?pid=" + window.playbackIds[2]
+        ].join("")
+    } else {
+        window.dashData.videoUrl = [
+            dashBase,
+            "?pid=" + window.playbackIds[0]
+        ].join("")
+    }
+    window.dashData.audioUrl = dashBase + "?pid=" + window.playbackIds[1]
+    function dashTableRequest(mediaUrl, callback) {
+        var r = new XMLHttpRequest();
+        var url = mediaUrl + "&type=table"
+        function retryRequest() {
+            dashTableRequest(mediaUrl, callback)
+        }
+        r.open("GET", url)
+        r.setRequestHeader("priority", "u=0")
+        r.send(null)
+        r.addEventListener("timeout", function(e) {retryRequest()}, false)
+        r.addEventListener("error", function(e) {retryRequest()}, false)
+        r.addEventListener("load", function(e) {
+            callback(JSON.parse(r.responseText))
+        }, false)
+    }
+    var recentVRequestStarts = []
+    var recentARequestStarts = []
+    function dashRequest(mediaUrl, start, end, callback) {
+        var r = new XMLHttpRequest();
+        var url = mediaUrl + "&type=media"
+        if(dashData.chunkingApproach == "url") {
+            url += "&range=" + start + "-" + end
+        }
+        function retryRequest() {
+            dashRequest(mediaUrl, start, end, callback)
+        }
+        r.open("GET", url)
+        r.responseType = "arraybuffer"
+        if(dashData.chunkingApproach == "header") {
+            r.setRequestHeader("range", "bytes=" + start + "-" + end)
+        }
+        r.setRequestHeader("priority", "u=0")
+        r.send(null)
+        r.addEventListener("timeout", function(e) {retryRequest()}, false)
+        r.addEventListener("error", function(e) {retryRequest()}, false)
+        r.addEventListener("load", function(e) {
+            callback(r.response)
+        }, false)
+    }
+    function request(offset) {
+        // request audio and video dash using offset (ms)
+        var videoFragment = dashData.videoTable.mediaLookup.filter(function(s) {
+            return offset >= s.startMs && s.endMs >= offset
+        })[0]
+        var audioFragment = dashData.audioTable.mediaLookup.filter(function(s) {
+            return offset >= s.startMs && s.endMs >= offset
+        })[0]
+        if(!videoFragment || !audioFragment) return;
+        // vid
+        if(recentVRequestStarts.indexOf(videoFragment.start) !== -1) return;
+        recentVRequestStarts.push(videoFragment.start)
+        setTimeout(function() {
+            recentVRequestStarts = recentVRequestStarts.filter(function(s) {
+                return s !== videoFragment.start
+            })
+        }, 3000)
+        dashRequest(
+            dashData.videoUrl, videoFragment.start,
+            (videoFragment.start + videoFragment.size - 1),
+        function(data) {
+            // create full fragment
+            var full = new Uint8Array(
+                dashData.videoHeader.byteLength + data.byteLength
+            )
+            full.set(dashData.videoHeader, 0)
+            full.set(new Uint8Array(data), dashData.videoHeader.byteLength)
+            dashData.appendQueue.push(["VIDEO", full])
+        })
+        // aud
+        if(recentARequestStarts.indexOf(audioFragment.start) !== -1) return;
+        recentARequestStarts.push(audioFragment.start)
+        setTimeout(function() {
+            recentARequestStarts = recentARequestStarts.filter(function(s) {
+                return s !== audioFragment.start
+            })
+        }, 3000)
+        dashRequest(
+            dashData.audioUrl, audioFragment.start,
+            (audioFragment.start + audioFragment.size - 1),
+        function(data) {
+            // create full fragment
+            var full = new Uint8Array(
+                dashData.audioHeader.byteLength + data.byteLength
+            )
+            full.set(dashData.audioHeader, 0)
+            full.set(new Uint8Array(data), dashData.audioHeader.byteLength)
+            dashData.appendQueue.push(["AUDIO", full])
+        })
+    }
+    function initHeaders() {
+        var headersDone = 0;
+        var headersRequired = 2;
+        function markDone() {
+            headersDone++
+            if(headersDone >= headersRequired) {
+                // get actual media
+                request(0)
+            }
+        }
+        var vH = dashData.videoTable.firstFragmentStart - 1
+        dashRequest(dashData.videoUrl, 0, vH, function(data) {
+            dashData.videoHeader = new Uint8Array(data);
+            markDone()
+        })
+        var aH = dashData.audioTable.firstFragmentStart - 1
+        dashRequest(dashData.audioUrl, 0, aH, function(data) {
+            dashData.audioHeader = new Uint8Array(data);
+            markDone()
+        })
+    }
+    function startMediasource() {
+        function readyStart() {
+            dashData.videoMime = "video/mp4; codecs=\"avc1.4D4028\""
+            dashData.audioMime = "audio/mp4; codecs=\"mp4a.40.2\""
+            vStream = ms.addSourceBuffer(dashData.videoMime)
+            aStream = ms.addSourceBuffer(dashData.audioMime)
+            dashData.videoBuffer = vStream
+            dashData.audioBuffer = aStream
+            var haveTables = 0;
+            var tablesNeeded = 2;
+            // back to time after quality switch
+            function markTableDone() {
+                haveTables++
+                if(haveTables >= tablesNeeded) {
+                    initHeaders()
+                }
+            }
+            dashTableRequest(dashData.videoUrl, function(t) {
+                dashData.videoTable = t;
+                markTableDone()
+            })
+            dashTableRequest(dashData.audioUrl, function(t) {
+                dashData.audioTable = t;
+                markTableDone()
+            })
+        }
+        // init
+        ms.addEventListener("sourceopen", function() {
+            readyStart()
+        }, false)
+    }
+    startMediasource()
+    // appends
+    var x = setInterval(function() {
+        if(dashData.appendQueue[0]) {
+            if(dashData.appendQueue[0][0] == "AUDIO"
+            && dashData.audioBuffer
+            && !dashData.audioBuffer.updating) {
+                try {
+                    dashData.audioBuffer.appendBuffer(
+                        dashData.appendQueue[0][1]
+                    )
+                    dashData.appendQueue.shift()
+                }
+                catch(error){}
+            } else if(dashData.appendQueue[0][0] == "VIDEO"
+            && dashData.videoBuffer
+            && !dashData.videoBuffer.updating) {
+                try {
+                    dashData.videoBuffer.appendBuffer(
+                        dashData.appendQueue[0][1]
+                    )
+                    dashData.appendQueue.shift()
+                }
+                catch(error){}
+            }
+            //TODO FIX
+            if(window.dashTime) {
+                video.currentTime = window.dashTime;
+                window.dashTime = null;
+                delete window.dashTime;
+            }
+        }
+    }, 200)
+    // pull more video data
+    video.addEventListener("timeupdate", function() {
+        if(video.currentTime > 120
+        && !dashData.videoBuffer.updating
+        && !dashData.audioBuffer.updating) {
+            // don't keep much backwards buffer to not overfill
+            try {
+                dashData.videoBuffer.remove(0, video.currentTime - 120)
+                dashData.audioBuffer.remove(0, video.currentTime - 120)
+            }
+            catch(error){console.log(error)}
+        }
+        var c = video.currentTime;
+        var arrayedRanges = []
+        for (var k = 0; k < video.buffered.length; k++) {
+            arrayedRanges.push({
+                "start": video.buffered.start(k),
+                "end": video.buffered.end(k)
+            })
+        }
+        var currentRange = arrayedRanges.filter(function(s) {
+            return (s.start <= c && s.end >= c)
+        })[0]
+        if(currentRange && ((currentRange.end - c) < dashData.readAhead
+        && (currentRange.end - c) > 0.1
+        && !(video.duration - currentRange.end <= 0.3))
+        && !dashData.appendQueue[0]) {
+            request(Math.floor(currentRange.end * 1000) + 2000)
+        }
+        
+        if(video.duration - video.currentTime <= 0.4) {
+            var t = 0;
+            while(t !== 3) {
+                dashData.fEnd = true;
+                video_pause();
+                showEndscreen()
+                if(dashData.fEndCallback) {
+                    dashData.fEndCallback()
+                }
+                if(elapsedbar.style.width
+                && parseInt(elapsedbar.style.width) <= 97) {
+                    elapsedbar.style.width = "100%"
+                }
+                t++
+            }
+        } else {
+            dashData.fEnd = false;
+        }
+    }, false)
+    // random seeking
+    video.addEventListener("seeking", function(s) {
+        var vc = video.currentTime
+        var arrayedRanges = []
+        for (var k = 0; k < video.buffered.length; k++) {
+            arrayedRanges.push({
+                "start": video.buffered.start(k),
+                "end": video.buffered.end(k)
+            })
+        }
+        var currentRange = arrayedRanges.filter(function(s) {
+            return (s.start <= vc && s.end >= vc)
+        })
+        if(!currentRange[0]) {
+            request(Math.floor(vc * 1000))
+        }
+    }, false)
 }

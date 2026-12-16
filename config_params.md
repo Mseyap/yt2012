@@ -18,7 +18,7 @@ inside you will find the properties you have set up using yt2009setup.js:
 other params you can set:
 
 - `tokens` - an array of access tokens required to access if prod is used
-- `fallbackMode` - doesn't use the saved cache, shows a fallback notice on homepage. deprecated
+- `fallbackMode` - doesn't use the saved cache. deprecated
 - `overrideMaster` - use a different master server for comments/video sync
 - `disableWs` - disable the use of a master server altogether
 - `templocked_tokens` - an array of access tokens that will be redirected to /t.htm
@@ -27,6 +27,9 @@ other params you can set:
 - `logged_tokens` - an array of access tokens that will have their usage logged in `accessdata`.
 - `ratelimit` - a number of web fetch requests one ipv4 address/one ipv6 block can make in 1 minute.
 - `gdata_auth` - require token-based authorization for gdata api (e.g. mobile apps). `true/false`
+
+^ pre-enabled for `prod` config hosts with tokens.
+
 - `reencode_devs` - a list of user agent parts to reencode mp4s to a more compatible codec. comma-separated.
 - `trusted_context` - require additional "context" data to start download of mp4 videos. `true/false`
 - `tc_override_key` - a key for mp4 requests to bypass trusted context. more in yt2009trustedcontext.js.
@@ -37,3 +40,9 @@ other params you can set:
 - `dl_max_retry` - maximum number of network retries for a download url. (default: 5)
 - `max_1080` - prevent from showing higher qualities than 1080p through html5. `true/false`
 - `ipv6` - a string containing your ipv6 subnet you can use. (e.g. "2a01:4f8:xxxx:xxxx")
+- `alt_hostname` - allows using an alt API hostname, enabling hostsfile redirect to www.youtube.com.
+- `disable_ipv6_for_tcplayer` - explicitly disable ipv6 for turbocharge /player requests
+ONLY TO BE USED AFTER INITIAL SETUP. `true/false`
+- `sabr_downloader_alt_offset` - use a smaller offset value for sabr downloader. try if downloads end up broken.
+will use more data.
+- `temp_save_mh_userid` - save raw mobilehelper userid response to a json. **temporary, expect removal**

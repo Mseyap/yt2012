@@ -1,4 +1,5 @@
 const fs = require("fs")
+const https = require("https")
 const config = require("./config.json")
 const templates = require("./yt2009templates")
 const fetch = require("node-fetch")
@@ -12,13 +13,24 @@ const protoAnalytics = require("./proto/analytics_screen_request_pb")
 const metadataUpdate = require("./proto/android_metadata_update_pb")
 const userMetadata = require("./proto/android_user_metadata_pb")
 const customChannel = require("./proto/yt2009_channel_pb")
+const customizableRequest = require("./proto/bare_android_request_pb")
+const browseNavigation = require("./proto/browse_navigation_pb")
+const creatorRequestSpecifics = require("./proto/creator_request_pb")
+const commentActions = require("./proto/comment_action_pb")
+const yt2009pot = require("./yt2009pot")
+const playerRequestProto = require("./proto/android_player_request_pb")
+const yt2009exports = require("./yt2009exports")
+let yt2009sabr;
+setTimeout(() => {
+    yt2009sabr = yt2009exports.read().sabrMirror
+}, 100)
 const androidHeaders = {
     "Accept": "*/*",
     "Accept-Language": "en-US;q=0.7,en;q=0.3",
     "Content-Type": "application/json",
     "x-goog-authuser": "0",
     "x-origin": "https://www.youtube.com/",
-    "user-agent": "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+    "user-agent": "com.google.android.youtube/21.16.256 (Linux; U; Android 14) gzip"
 }
 const upUA = [
     "com.google.android.youtube/1552803264",
@@ -36,12 +48,19 @@ const androidContext = {
     "client": {
         "hl": "en",
         "clientName": "ANDROID",
-        "clientVersion": "20.51",
+        "clientVersion": "21.16",
         "deviceMake": "Google",
         "deviceModel": "Android SDK built for x86",
         "deviceCodename": "ranchu;",
         "osName": "Android",
-        "osVersion": "10"
+        "osVersion": "10",
+        "gl": "US",
+        "timeZone": "Europe/Warsaw",
+        "screenDensityFloat": 1,
+        "screenHeightPoints": 2160,
+        "screenPixelDensity": 1,
+        "screenWidthPoints": 3840,
+        "utcOffsetMinutes": 60
     }
 }
 const genericDefault = fs.readFileSync(
@@ -49,8 +68,10 @@ const genericDefault = fs.readFileSync(
 ).toString().split("{url}").join(`${config.ip}:${config.port}`)
 const uida = "1234567890abcde".split("")
 let genericDg = fs.readFileSync("../mobile/mobilehelper/generic_dg.txt").toString()
-let userdata = {"ikmc": 1}
+let userdata = {"ikmc": 1,"ikmc2":1}
 let initedSessions = []
+let pchelperWlCaching = {}
+let datasyncIdCaching = {}
 if(fs.existsSync(userdata_fname)) {
     try {
         userdata = JSON.parse(fs.readFileSync(userdata_fname).toString())
@@ -58,6 +79,46 @@ if(fs.existsSync(userdata_fname)) {
     catch(error){}
 } else {
     fs.writeFileSync(userdata_fname, "{\"ikmc\":1}")
+}
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
+
+// sabr
+function handleSabr(videoId, req) {
+    let flags = mobileflags.get_flags(req)
+    let urlFlags = mobileflags.url_flags(req)
+    if(flags.watch.includes("sabr")
+    || urlFlags.list.includes("sabr")
+    || (req && req.headers && req.headers.overrideAddSabr)) {
+        let qualities = ["720p", "480p", "360p", "240p", "144p"]
+        if(flags.watch.includes("sabr-nonhd")
+        || urlFlags.list.includes("sabr-nonhd")) {
+            qualities = ["480p", "360p", "240p", "144p"]
+        }
+        let sabrUrl = yt2009sabr.initPlaybackSession(
+            videoId, qualities
+        )
+        return {
+            "sabrUrl": sabrUrl,
+            "sabrUsesModdedApp": flags.watch.includes(
+                "sabr-uses-modded-app"
+            ) || urlFlags.list.includes("sabr-uses-modded-app"),
+            "sabrOverriden": (req && req.headers && req.headers.overrideAddSabr)
+        }
+    }
+    return {"sabrUrl": false}
+}
+function craftAdditional(defaultData, videoId, req) {
+    if(!defaultData) {
+        defaultData = {}
+    }
+    let fullData = JSON.parse(JSON.stringify(defaultData))
+    let sabr = handleSabr(videoId, req)
+    for(let property in sabr) {
+        fullData[property] = sabr[property]
+    }
+    return fullData;
 }
 
 module.exports = {
@@ -148,6 +209,8 @@ module.exports = {
                     return;
                 }
 
+                device = gmcu(device)
+
                 userdata[device] = {
                     "email": encryptWithIk(email)
                 }
@@ -175,7 +238,6 @@ module.exports = {
                         for(let entry in data) {
                             userdata[device][entry] = data[entry]
                         }
-                        userdata[device].refDevice = device;
                         userdata[device].isFirst = true;
                         fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
                         res.sendStatus(200)
@@ -201,7 +263,7 @@ module.exports = {
                 return;
             }
 
-            let device = req.headers.device
+            let device = gmcu(req.headers.device)
             if(!userdata[device]) {
                 res.sendStatus(400);
                 return;
@@ -212,6 +274,10 @@ module.exports = {
                 pullAllYouTubeAccounts(userdata[device], (data) => {
                     if(req.headers.mode == "pchelper") {
                         let t = templates.pchelper_accounts(data)
+                        if(userdata[device].savedFlags) {
+                            res.set("x-yt2009-has-saved-flags", true)
+                        }
+                        dataSent = true;
                         res.send(t)
                         return;
                     }
@@ -261,7 +327,7 @@ module.exports = {
                 return;
             }
     
-            let device = req.headers.device
+            let device = gmcu(req.headers.device)
             if(!userdata[device]) {
                 res.sendStatus(400);
                 return;
@@ -269,10 +335,18 @@ module.exports = {
 
             userdata[device].pageId = req.headers.uid;
             userdata[device].cachedName = req.headers.username
+            if(userdata[device].userId) {
+                userdata[device].userId = null;
+                delete userdata[device].userId
+            }
             if(req.headers.first) {
                 userdata[device].isFirst = true;
             } else {
                 userdata[device].isFirst = false;
+            }
+            if(datasyncIdCaching[device]) {
+                datasyncIdCaching[device] = null;
+                delete datasyncIdCaching[device];
             }
             fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
 
@@ -307,12 +381,88 @@ module.exports = {
             }
             res.sendStatus(401);
         })
+
+        app.post("/save_pchelper_flags", (req, res) => {
+            let flags = req.body.toString()
+            flags = flags.substring(0,(4096*5))
+            let device = pullDeviceId(req)
+            if(!userdata[device]) {
+                res.sendStatus(401);
+                return;
+            }
+            userdata[device].savedFlags = flags;
+            fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
+            res.sendStatus(200)
+        })
+
+        app.get("/get_pchelper_flags", (req, res) => {
+            let device = pullDeviceId(req)
+            if(!userdata[device]) {
+                res.sendStatus(401);
+                return;
+            }
+            res.send(userdata[device].savedFlags || "")
+        })
+
+        const linkMessages = {
+            "nodata": "no user info! return to the previous page",
+            "success": "pchelper linked! manage through /mh_pc_manage",
+            "nohelper": "this pchelper id doesn't appear to exist."
+        }
+
+        app.post("/pchelper_linked_alias_mobilehelper", (req, res) => {
+            let targetDevice = ""
+            let sourceDevice = ""
+            try {
+                let body = req.body.slice(0,2048).toString()
+                targetDevice = decodeURIComponent(
+                    body.split("pchelper_user=")[1].split("&")[0]
+                )
+                sourceDevice = decodeURIComponent(
+                    body.split("gdata_device=")[1].split("&")[0]
+                )
+            }
+            catch(error){}
+            if(!targetDevice || !sourceDevice) {
+                res.status(400).send(linkMessages.nodata)
+                return;
+            }
+            let aliasedDevice = gmcu(targetDevice)
+            if(userdata[aliasedDevice]) {
+                // existent device
+                sourceDevice = gmcu(sourceDevice)
+                userdata[sourceDevice] = {"alias": aliasedDevice}
+                fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
+                res.status(200).send(linkMessages.success)
+            } else {
+                res.status(400).send(linkMessages.nohelper)
+            }
+        })
+
+        app.get("/pchelper_get_clear_history_token", (req, res) => {
+            this.getWatchHistoryClearToken(req, (token) => {
+                if(!token) {
+                    res.sendStatus(500)
+                    return;
+                }
+                res.send(token)
+            })
+        })
+
+        app.post("/pchelper_history_remove", (req, res) => {
+            this.removeFromHistory(req, res)
+        })
     },
 
     "handle_recommendations": function(req, res) {
         let deviceId = pullDeviceId(req)
         if(deviceId && !userdata[deviceId]) {
+            let device = deviceId;
+            if(device.startsWith("u2-")) {
+                device = decryptWthIk(deviceId.split("u2-")[1])
+            }
             let r = templates.gdata_feedStart;
+            let urlFlags = mobileflags.url_flags(req)
             
             r += templates.gdata_feedVideo(
                 "12345678911",
@@ -326,8 +476,9 @@ you will need a PC with a modern browser for this.
 currently used instance: ${config.ip}
 
 complete sign in:
-http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
-                "1900-01-01", "-", "-", "", ""
+http://${config.ip}:${config.port}/gsign?device=${device}`,
+                "1900-01-01", "-", "-", "", "",
+                craftAdditional({"urlFlags": urlFlags}, "W9nZ6u15yis", req)
             )
 
             r += templates.gdata_feedEnd;
@@ -337,7 +488,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         } else if(deviceId && userdata[deviceId]) {
             let rt = templates.gdata_feedStart;
             setupYouTube(deviceId, (h) => {
-                fetch("https://www.youtube.com/youtubei/v1/browse", {
+                fetch(hostname + "/youtubei/v1/browse", {
                     "method": "POST",
                     "headers": h,
                     "body": JSON.stringify({
@@ -376,16 +527,26 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
                     let videoList = vl.slice(0, targetVids)
 
+                    let flags = mobileflags.get_flags(req).watch
+                    let urlFlags = mobileflags.url_flags(req)
+                    let isV4 = ((flags.watch && flags.watch.includes("v4-fix-channels"))
+                             || urlFlags.list.includes("v4-fix-channels"))
+
                     function applyData() {
                         videoList.forEach(v => {
                             if(!v.shortBylineText || !v.lengthText
                             || !v.viewCountText) return;
                             let a = v.shortBylineText.runs[0]
                             let handle = false;
+                            let authorId = false;
+                            let authorFull = false;
 
                             try {
                                 let c = a.navigationEndpoint.browseEndpoint
                                         .canonicalBaseUrl;
+                                authorId = a.navigationEndpoint.browseEndpoint
+                                            .browseId;
+                                authorFull = a.text;
                                 if(c.startsWith("/@")) {
                                     handle = c.split("/@")[1];
                                 }
@@ -407,13 +568,22 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                                     utils.time_to_seconds(
                                         v.lengthText.runs[0].text
                                     ),
-                                    "-", utils.relativeToAbsoluteApprox(
+                                    (v.description || "-"),
+                                    (v.publishedAt || utils.relativeToAbsoluteApprox(
                                         v.publishedTimeText.runs[0].text
-                                    ), "-", "-", mobileflags.get_flags(req).watch
+                                    )), ((v.tags && v.tags.join(", ")) || "-"),
+                                    "-", flags, null, craftAdditional({
+                                        "authorId": authorId,
+                                        "authorFull": authorFull,
+                                        "isV4": isV4,
+                                        "isMobilehelper": true,
+                                        "urlFlags": urlFlags,
+                                        "isPchelper": req.isPchelper
+                                    }, v.videoId, req)
                                 )
                                 //console.log("successfully added video " + v.videoId)
                             }
-                            catch(error){}
+                            catch(error){console.log(error)}
                         })
 
                         rt += templates.gdata_feedEnd;
@@ -432,12 +602,17 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                                 if(i !== null && i !== undefined && i >= 0) {
                                     videoList[i].originalTitle = videoData.title
                                     videoList[i].dataApi = true;
+                                    videoList[i].publishedAt = videoData.publishedAt;
+                                    videoList[i].description = videoData.description;
+                                    videoList[i].tags = videoData.tags
                                 }
                             }
                         }
 
                         let videoIds = []
-                        let requestedParts = ["title"]
+                        let requestedParts = [
+                            "title", "publishedAt", "description", "tags"
+                        ]
 
                         let fetchesRequired = 1;
                         let fetchesDone = 0;
@@ -508,7 +683,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         }
         let fullRes = templates.gdata_feedStart
         setupYouTube(deviceId, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse", {
+            fetch(hostname + "/youtubei/v1/browse", {
                 "method": "POST",
                 "headers": h,
                 "body": JSON.stringify({
@@ -517,12 +692,19 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                 })
             }).then(r => {r.json().then(r => {
                 //fs.writeFileSync("./test.json", JSON.stringify(r))
-                r = r.contents.singleColumnBrowseResultsRenderer
-                     .tabs[0].tabRenderer.content.sectionListRenderer
-                     .contents[0];
-                if(r.itemSectionRenderer && r.itemSectionRenderer.contents) {
+                try {
+					r = r.contents.singleColumnBrowseResultsRenderer
+						 .tabs[0].tabRenderer.content.sectionListRenderer
+						 .contents[0];
+				}
+				catch(error) {
+					r = false
+				}
+                if(r
+                && r.itemSectionRenderer
+                && r.itemSectionRenderer.contents) {
                     r = r.itemSectionRenderer.contents
-                } else if(r.shelfRenderer) {
+                } else if(r && r.shelfRenderer) {
                     r = r.shelfRenderer.content.verticalListRenderer.items
                 }
                 if(!r) {
@@ -595,7 +777,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         let fullRes = templates.gdata_feedStart
         let f = []
         setupYouTube(deviceId, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse", {
+            fetch(hostname + "/youtubei/v1/browse", {
                 "method": "POST",
                 "headers": h,
                 "body": JSON.stringify({
@@ -656,64 +838,13 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
     },
 
     "personalizedRelated": function(req, res) {
-        function addJsonVideo(s) {
-            let l = s.lockupMetadata.lockupMetadataViewModel
-            let title = l.title.content;
-            let metadataParts = l.metadata.contentMetadataViewModel.metadataRows
-            metadataParts = metadataParts.filter(s => {
-                return s
-                    && s.metadataParts
-                    && s.metadataParts[0]
-                    && s.metadataParts[0].text
-            })
-            if(!metadataParts[0]) return;
-            metadataParts = metadataParts[0].metadataParts[0].text.content;
-            if(!metadataParts) return;
-            let id = s.dragAndDropUrl.split("v=")[1].split("&")[0]
-            let relative = utils.relativeToAbsoluteApprox(
-                metadataParts.split(" · ")[2]
-            )
-            let length = utils.time_to_seconds(s.thumbnail.timestampText)
-            let views = utils.approxSubcount(
-                metadataParts.split(" · ")[1].split(" ")[0]
-            )
-            if(isNaN(parseInt(views))) {
-                views = 0
-            }
-            let authorFull = metadataParts.split(" · ")[0]
-            let author = s.avatar.endpoint.innertubeCommand.browseEndpoint
-            let authorHandle = ""
-            let authorId = ""
-            if(author.canonicalBaseUrl
-            && author.canonicalBaseUrl.includes("/@")) {
-                authorHandle = author.canonicalBaseUrl.split("/@")[1]
-            }
-            try {
-                if(s.avatar.endpoint.innertubeCommand
-                    .browseEndpoint.browseId) {
-                        authorId = s.avatar.endpoint.innertubeCommand
-                                .browseEndpoint.browseId
-                    }
-            }
-            catch(error){}
-
-            if(!authorId || !authorId) return;
-
-            return {
-                "id": id,
-                "title": title,
-                "authorId": authorId,
-                "authorHandle": authorHandle,
-                "views": views,
-                "length": length,
-                "upload": relative,
-                "authorFull": authorFull
-            }
-        }
-
         let device = pullDeviceId(req)
         let videoId = req.originalUrl.split("videos/")[1].split("/related")[0]
         res.set("content-type", "application/xml")
+        let flags = mobileflags.get_flags(req).watch
+        let urlFlags = mobileflags.url_flags(req)
+        let isV4 = ((flags.watch && flags.watch.includes("v4-fix-channels"))
+                 || urlFlags.list.includes("v4-fix-channels"))
         let fullRes = templates.gdata_feedStart
         setupYouTube(device, (h) => {
 
@@ -728,7 +859,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                 watchNextMsg.serializeBinary()
             ).toString("base64"))
 
-            fetch("https://www.youtube.com/youtubei/v1/next", {
+            fetch(hostname + "/youtubei/v1/next", {
                 "method": "POST",
                 "headers": h,
                 "body": JSON.stringify({
@@ -748,7 +879,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                         s = s.elementRenderer.newElement.type.componentType
                              .model.videoWithContextModel.videoWithContextData
                              .videoData
-                        videos.push(addJsonVideo(s))
+                        videos.push(parseViewmodelVideo(s))
                     }
                     catch(error){}
                 })
@@ -760,7 +891,9 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                     fetchesRequired++
 
                     let videoIds = []
-                    let requestedParts = ["viewCount", "publishedAt", "title"]
+                    let requestedParts = [
+                        "viewCount", "publishedAt", "title", "description"
+                    ]
 
                     videos.forEach(v => {
                         if(v && v.id) {
@@ -779,6 +912,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                                 videos[i].upload = videoData.publishedAt
                                 videos[i].views = videoData.viewCount
                                 videos[i].title = videoData.title
+                                videos[i].description = videoData.description
                                 videos[i].dataApi = true;
                             }
                         }
@@ -791,13 +925,24 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
                 function applyResponse() {
                     videos.forEach(v => {
-                        let author = v.authorHandle || v.authorId || ""
+                        if(!v || !v.id) return;
+                        let author = v.authorHandle
+                                  || (
+                                    v.authorFull
+                                    && utils.asciify(v.authorFull)
+                                  )
+                                  || v.authorId
+                                  || ""
                         fullRes += templates.gdata_feedVideo(
-                            v.id, v.title, author, v.views, v.length, "-",
-                            v.upload, "-", "-",
-                            mobileflags.get_flags(req).watch,
-                            null, {"authorFull": v.authorFull,
-                            "authorId": v.authorId}
+                            v.id, v.title, author, v.views, v.length,
+                            (v.description || "-"), v.upload, "-", "-",
+                            flags, null, craftAdditional({
+                                "authorFull": v.authorFull,
+                                "authorId": v.authorId,
+                                "isV4": isV4,
+                                "isMobilehelper": true,
+                                "isPchelper": req.isPchelper
+                            }, v.id, req)
                         )
                     })
                     fullRes += templates.gdata_feedEnd;
@@ -812,11 +957,12 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
     "addToPlaylist": function(req, res) {
         let device = pullDeviceId(req)
+        pchelperWlCaching[device] = null;
         res.set("content-type", "application/xml")
         let playlist = req.originalUrl.split("/playlists/")[1].split("?")[0]
         let v = req.body.toString().split("<id>")[1].split("</id>")[0]
         setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse/edit_playlist", {
+            fetch(hostname + "/youtubei/v1/browse/edit_playlist", {
                 "headers": h,
                 "body": JSON.stringify({
                     "context": androidContext,
@@ -838,11 +984,12 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
     "removeFromPlaylist": function(req, res) {
         let device = pullDeviceId(req)
+        pchelperWlCaching[device] = null;
         res.set("content-type", "application/xml")
         let playlist = req.originalUrl.split("/playlists/")[1].split("?")[0]
         let v = req.body.toString().split("<id>")[1].split("</id>")[0]
         setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse/edit_playlist", {
+            fetch(hostname + "/youtubei/v1/browse/edit_playlist", {
                 "headers": h,
                 "body": JSON.stringify({
                     "context": androidContext,
@@ -884,7 +1031,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
         function createPl() {
             setupYouTube(device, (h) => {
-                fetch("https://www.youtube.com/youtubei/v1/playlist/create", {
+                fetch(hostname + "/youtubei/v1/playlist/create", {
                     "headers": h,
                     "method": "POST",
                     "body": JSON.stringify({
@@ -918,8 +1065,6 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                         vs.push(id)
                     })
 
-                    console.log(vs, v)
-
                     if(!vs.includes(v)) {
                         // not in favorites
                         addToPl(playlistId)
@@ -934,7 +1079,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
         function addToPl(playlistId) {
             setupYouTube(device, (h) => {
-                fetch("https://www.youtube.com/youtubei/v1/browse/edit_playlist", {
+                fetch(hostname + "/youtubei/v1/browse/edit_playlist", {
                     "headers": h,
                     "body": JSON.stringify({
                         "context": androidContext,
@@ -1000,7 +1145,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         res.set("content-type", "application/xml")
         let v = req.body.toString().split("<id>")[1].split("</id>")[0]
         setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse/edit_playlist", {
+            fetch(hostname + "/youtubei/v1/browse/edit_playlist", {
                 "headers": h,
                 "body": JSON.stringify({
                     "context": androidContext,
@@ -1056,7 +1201,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         // post comment
         setupYouTube(deviceId, (h) => {
             pullCachedName((name) => {
-                fetch("https://www.youtube.com/youtubei/v1/comment/create_comment", {
+                fetch(hostname + "/youtubei/v1/comment/create_comment", {
                     "method": "POST",
                     "headers": h,
                     "body": JSON.stringify({
@@ -1116,7 +1261,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         }
         let isPrivate = body.includes("<yt:private")
         setupYouTube(deviceId, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/playlist/create", {
+            fetch(hostname + "/youtubei/v1/playlist/create", {
                 "headers": h,
                 "method": "POST",
                 "body": JSON.stringify({
@@ -1147,42 +1292,87 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
         
         let videos = []
         let continuationsPulled = 0;
-
+    
         // add to response
         function createGdata() {
+            if(req.requestSmallJson) {
+                if(!pchelperWlCaching[deviceId]) {
+                    setTimeout(() => {
+                        pchelperWlCaching[deviceId] = null;
+                        delete pchelperWlCaching[deviceId]
+                    }, 1000 * 15)
+                }
+                pchelperWlCaching[deviceId] = videos;
+
+                let vs = []
+                videos.forEach(v => {
+                    try {
+                        if(v.type && v.type == "viewmodel_parsed") {
+                            if(!v.length) return;
+                            vs.push({
+                                "id": v.id,
+                                "title": v.title,
+                                "author": ""
+                            })
+                        } else {
+                            let author = v.shortBylineText.runs[0].text
+                            vs.push({
+                                "id": v.videoId,
+                                "title": v.title.runs[0].text,
+                                "author": author
+                            })
+                        }
+                    }
+                    catch(error) {}
+                })
+                res.send(vs)
+                return;
+            }
             let fullRes = templates.gdata_feedStart
             fullRes += `<yt:playlistId>${playlistId}</yt:playlistId>`
-
+    
             videos.forEach(v => {
                 try {
-                    if(!v.shortBylineText
-                    || !v.lengthSeconds
-                    || !v.isPlayable) return;
-                    let author = v.shortBylineText.runs[0].navigationEndpoint
-                                  .browseEndpoint;
-                    if(author.canonicalBaseUrl
-                    && author.canonicalBaseUrl.includes("/@")) {
-                        author = author.canonicalBaseUrl.split("/@")[1]
+                    if(v.type && v.type == "viewmodel_parsed") {
+                        if(!v.length) return;
+                        fullRes += templates.gdata_feedVideo(
+                            v.id, v.title, "",
+                            "", v.length, "-", "", "-", "-",
+                            mobileflags.get_flags(req).watch,
+                            null, craftAdditional({}, v.id, req)
+                        )
                     } else {
-                        author = author.browseId
+                        if(!v.shortBylineText
+                        || !v.lengthSeconds
+                        || !v.isPlayable) return;
+                        let author = v.shortBylineText.runs[0]
+                                    .navigationEndpoint.browseEndpoint;
+                        if(author.canonicalBaseUrl
+                        && author.canonicalBaseUrl.includes("/@")) {
+                            author = author.canonicalBaseUrl.split("/@")[1]
+                        } else {
+                            author = author.browseId
+                        }
+                        fullRes += templates.gdata_feedVideo(
+                            v.videoId + "/fav", v.title.runs[0].text, author,
+                            "", parseInt(v.lengthSeconds), "-", "", "-",
+                            "-", mobileflags.get_flags(req).watch,
+                            null, craftAdditional({}, v.id, req)
+                        )
                     }
-                    fullRes += templates.gdata_feedVideo(
-                        v.videoId + "/fav", v.title.runs[0].text, author,
-                        "", parseInt(v.lengthSeconds), "-", "", "-",
-                        "-", mobileflags.get_flags(req).watch
-                    )
+                    
                 }
                 catch(error){}
             })
-
+    
             fullRes += templates.gdata_feedEnd
             res.send(fullRes)
         }
-
+    
         function getContinuation(token) {
             setTimeout(() => {
                 setupYouTube(deviceId, (h) => {
-                    fetch("https://www.youtube.com/youtubei/v1/browse", {
+                    fetch(hostname + "/youtubei/v1/browse", {
                         "headers": h,
                         "method": "POST",
                         "body": JSON.stringify({
@@ -1208,9 +1398,17 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
             }, 200)
         }
 
+        if(pchelperWlCaching[deviceId]
+        && req.enableWlCache
+        && playlistId == "WL") {
+            videos = pchelperWlCaching[deviceId]
+            createGdata()
+            return;
+        }
+    
         // pull first request + 2 continuations
         setupYouTube(deviceId, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse", {
+            fetch(hostname + "/youtubei/v1/browse", {
                 "headers": h,
                 "method": "POST",
                 "body": JSON.stringify({
@@ -1223,14 +1421,35 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                          .tabRenderer.content.sectionListRenderer.contents
                          .filter(s => {
                              return s.playlistVideoListRenderer
-                         })[0]
+                                 || s.itemSectionRenderer
+                         })
                     if(r.playlistVideoListRenderer) {
                         r = r.playlistVideoListRenderer
+                    } else if(r.itemSectionRenderer) {
+                        r = r.itemSectionRenderer
                     }
                 }
                 catch(error) {
                     createGdata()
                     return;
+                }
+                if(r.filter(s => {return s.playlistVideoListRenderer})[0]) {
+                    r = r.filter(s => {return s.playlistVideoListRenderer})[0]
+                         .playlistVideoListRenderer
+                } else {
+                    r = r.filter(s => {return s.itemSectionRenderer})
+                    if(r.length >= 2) {
+                        let z = {"contents": []}
+                        r.forEach(s => {
+                            if(s.itemSectionRenderer
+                            && s.itemSectionRenderer.contents) {
+                                s.itemSectionRenderer.contents.forEach(i => {
+                                    z.contents.push(i)
+                                })
+                            }
+                        })
+                        r = z;
+                    }
                 }
                 if(!r || !r.contents) {
                     createGdata()
@@ -1239,6 +1458,15 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
                 r.contents.forEach(v => {
                     if(v.playlistVideoRenderer) {
                         videos.push(v.playlistVideoRenderer)
+                    } else if(v.elementRenderer) {
+                        // viewmodel playlist video
+                        try {
+                            v = v.elementRenderer.newElement.type.componentType
+                                .model.videoWithContextModel.videoWithContextData
+                                .videoData
+                            videos.push(parseViewmodelVideo(v, "JOIN"))
+                        }
+                        catch(error){}
                     }
                 })
                 if(r.continuations && continuationsPulled <= 2) {
@@ -1259,7 +1487,7 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
             state = "dislike"
         }
         setupYouTube(deviceId, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/like/" + state, {
+            fetch(hostname + "/youtubei/v1/like/" + state, {
                 "method": "POST",
                 "headers": h,
                 "body": JSON.stringify({
@@ -1276,6 +1504,11 @@ http://${config.ip}:${config.port}/gsign?device=${deviceId}`,
 
     "outsourceBareVideo": function(req, res) {
         let device = pullDeviceId(req)
+        if(device.startsWith("u2-")) {
+            device = decryptWthIk(device.split("u2-")[1])
+        }
+        let urlFlags = mobileflags.url_flags(req)
+        req.headers.overrideAddSabr = true
         res.send(templates.gdata_feedVideo(
             "12345678911",
             "open this video to complete your yt2009 sign in",
@@ -1289,7 +1522,8 @@ currently used instance: ${config.ip}
 
 complete sign in:
 http://${config.ip}:${config.port}/gsign?device=${device}`,
-            "1900-01-01", "-", "-", "", ""
+            "1900-01-01", "-", "-", "", "", 
+            craftAdditional({"urlFlags": urlFlags}, "W9nZ6u15yis", req)
         ))
     },
 
@@ -1311,7 +1545,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
         user = req.body.toString().split("<yt:username>")[1].split("</yt")[0]
         setupYouTube(device, (h) => {
             function onceIdPull(id) {
-                fetch("https://www.youtube.com/youtubei/v1/subscription/" + state, {
+                fetch(hostname + "/youtubei/v1/subscription/" + state, {
                     "headers": h,
                     "method": "POST",
                     "body": JSON.stringify({
@@ -1455,12 +1689,17 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
     },
 
     "unlink": function(req, res) {
-        if(!req.query.device || !userdata[req.query.device]) {
+        if(!req.query.device) {
             res.sendStatus(400);
             return;
         }
-        userdata[req.query.device] = false;
-        delete userdata[req.query.device];
+        let device = gmcu(req.query.device)
+        if(!device) {
+            res.sendStatus(400)
+            return;
+        }
+        userdata[device] = false;
+        delete userdata[device];
         res.status(200);
         fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
         let msg = `unlink successful! you can now close this window.
@@ -1478,21 +1717,31 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
         }
         let videos = []
         setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse", {
-                "headers": h,
-                "method": "POST",
-                "body": JSON.stringify({
-                    "context": androidContext,
-                    "browseId": "FEmy_videos"
-                })
-            }).then(r => {r.json().then(r => {
+            let oirMirror = this.openInsightRequest
+            function parseResponse(r) {
+                if(!r
+                || !r.frameworkUpdates
+                || !r.frameworkUpdates.entityBatchUpdate
+                || !r.frameworkUpdates.entityBatchUpdate.mutations) {
+                    return false;
+                }
                 r.frameworkUpdates.entityBatchUpdate.mutations.forEach(m => {
                     if(m.payload && m.payload.creatorVideoData) {try {
                         let v = m.payload.creatorVideoData
-                        let likes = parseInt(v.metrics.likeCount)
-                        let dislikes = parseInt(v.metrics.dislikeCount)
-                        let comments = v.metrics.commentCount
-                        let views = v.metrics.viewCount
+                        let likes = 0;
+                        let dislikes = 0;
+                        let comments = 0;
+                        let views = 0;
+                        if(v.metrics) {
+                            likes = parseInt(v.metrics.likeCount)
+                            dislikes = parseInt(v.metrics.dislikeCount)
+                            comments = v.metrics.commentCount
+                            views = v.metrics.viewCount
+                        } else if(v.publicMetrics) {
+                            likes = parseInt(v.publicMetrics.likeCount)
+                            comments = v.publicMetrics.commentCount;
+                            views = v.publicMetrics.externalViewCount
+                        }
                         let added = parseInt(v.timeCreatedSeconds) * 1000
                         let needThumbnail = false
                         if(v.privacy == "VIDEO_PRIVACY_PRIVATE") {
@@ -1516,10 +1765,38 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
                             "privacy": v.privacy,
                             "thumbnail": needThumbnail
                         })
-                    }catch(error){}}
+                    }catch(error){console.log(error)}}
                 })
                 callback(videos)
-            })})
+                return true;
+            }
+            function androidDefaultRequest() {
+                fetch(hostname + "/youtubei/v1/browse", {
+                    "headers": h,
+                    "method": "POST",
+                    "body": JSON.stringify({
+                        "context": androidContext,
+                        "browseId": "FEmy_videos"
+                    })
+                }).then(r => {r.json().then(r => {
+                    let isOk = parseResponse(r)
+                    if(!isOk) {
+                        androidCreatorRequest()
+                    }
+                })})
+            }
+            function androidCreatorRequest() {
+                oirMirror(req, "browse", {
+                    "browseId": "FEcreator_content"
+                }, (r) => {
+                    let isOk = parseResponse(r)
+                    if(!isOk) {
+                        // both methods failed, don't hang
+                        callback([])
+                    }
+                }, true)
+            }
+            androidDefaultRequest()
         })
     },
 
@@ -1538,7 +1815,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             let context = new protobufNextReq.root.contextType()
             let client = new protobufNextReq.root.contextType.clientType()
             client.setClientnumber(3)
-            client.setClientversion("20.51.39")
+            client.setClientversion("21.16")
             client.setOsname("Android")
             client.setOsversion("14")
             client.setAndroidsdkversion(34)
@@ -1602,19 +1879,127 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             callback(false)
             return;
         }
-        setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/player", {
-                "headers": h,
-                "method": "POST",
-                "body": JSON.stringify({
-                    "context": androidContext,
-                    "videoId": req.query.video_id
-                }),
-                "agent": yt2009utils.createFetchAgent()
-            }).then(r => {r.json().then(r => {
-                callback(r)
-            })})
-        })
+        const EXP_GET_WATCH = false;
+        const GET_WATCH_URL = hostname + "/youtubei/v1/get_watch?prettyPrint=false"
+        const PLAYER_URL = hostname + "/youtubei/v1/player?prettyPrint=false"
+        const PP = yt2009exports.read().d
+                 ? yt2009exports.read().dkey
+                 : "YAHIAQG4BAXwBAH4BAGiBhUBO2AyIiLNmoS-Uloagnd1K2d5DPc%3D"
+        //console.log("use pchelper")
+        let callbackSent = false;
+        let resentRequestSlow = false;
+		let pot = null;
+		let waitForPot = false;
+        let potBytes = null;
+        let potKey = null;
+        let context = androidContext;
+        if(req.highEndDevice) {
+            context.client.deviceMake = "Google"
+            context.client.deviceModel = "Pixel 9"
+            context.client.deviceCodename = "tegu"
+        }
+        function processPlayerResponse(r) {
+            r = utils.markOriginalAudioFormats(r)
+            if(r.streamingData
+            && r.streamingData.serverAbrStreamingUrl
+            && yt2009exports.read().d) {
+                r.streamingData.serverAbrStreamingUrl = null;
+                r.streamingData.isD = true;
+            }
+            return r;
+        }
+		if(req.usePot) {
+			waitForPot = true;
+			this.openDatasyncId(req, (datasync) => {
+				yt2009pot.generatePo(datasync, (pot) => {
+					let potContainer = new playerRequestProto.root
+										   .serviceIntegrityDimensionsMsg
+										   .container()
+					let potContent = new playerRequestProto.root
+										 .serviceIntegrityDimensionsMsg
+										 .container.contents()
+					potContent.setEncryptdata(pot.encryptData)
+					potContent.setTokendata(pot.backup)
+					potContainer.addContent(potContent)
+                    potBytes = pot.encryptData;
+                    potKey = pot.backup;
+					pot = utils.base64toUrl(Buffer.from(
+						potContainer.serializeBinary()
+					).toString("base64"))
+					doRequest()
+				}, true)
+			})
+		}
+		function doRequest() {
+			setupYouTube(device, (h) => {
+                if(EXP_GET_WATCH) {
+                    fetch(GET_WATCH_URL, {
+                        "headers": h,
+                        "method": "POST",
+                        "body": JSON.stringify({
+                            "context": context,
+                            "playerRequest": {
+                                "videoId": req.query.video_id.substring(0,11),
+                                "serviceIntegrityDimensions": {
+                                    "poToken": pot
+                                },
+                                "params": PP,
+                                "racyCheckOk": true,
+                                "contentCheckOk": true
+                            }
+                        }),
+                        "agent": utils.createFetchAgent()
+                    }).then(r => {r.json().then(r => {
+                        if(callbackSent) return;
+                        r = r.filter(s => {
+                            return s && s.playerResponse
+                        })[0].playerResponse
+                        r = processPlayerResponse(r)
+                        if(req.callbackPot) {
+                            callback([r, potBytes, potKey])
+                        } else {
+                            callback(r)
+                        }
+                        callbackSent = true;
+                    })})
+                    return;
+                }
+				fetch(PLAYER_URL, {
+					"headers": h,
+					"method": "POST",
+					"body": JSON.stringify({
+						"context": context,
+						"videoId": req.query.video_id.substring(0,11),
+						"serviceIntegrityDimensions": {
+                            "poToken": pot
+                        },
+                        "params": PP,
+                        "racyCheckOk": true,
+                        "contentCheckOk": true
+					}),
+					"agent": utils.createFetchAgent()
+				}).then(r => {r.json().then(r => {
+                    if(callbackSent) return;
+                    r = processPlayerResponse(r)
+                    if(req.callbackPot) {
+                        callback([r, potBytes, potKey])
+                    } else {
+                        callback(r)
+                    }
+                    callbackSent = true;
+				})})
+                setTimeout(() => {
+                    if(!callbackSent && !resentRequestSlow) {
+                        resentRequestSlow = true;
+                        if(config.env == "dev") {
+                            console.log("mh /player too slow, resending")
+                        }
+                        doRequest();
+                    }
+                }, 500)
+			})
+		}
+		if(!waitForPot) {doRequest()}
     },
 
     "applyUpdateMetadata": function(req, res) {
@@ -1929,7 +2314,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             let context = new metadataUpdate.root.contextType()
             let client = new metadataUpdate.root.contextType.clientType()
             client.setClientnumber(3)
-            client.setClientversion("20.51.39")
+            client.setClientversion("21.16")
             client.setOsname("Android")
             client.setOsversion("14")
             client.setAndroidsdkversion(34)
@@ -2038,11 +2423,28 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
         }
     },
 
-    "openBrowseId": function(req, callback) {
+    "openBrowseId": function(req, callback, canUseCache) {
+        let device = pullDeviceId(req)
+        if(!userdata[device]) {
+            callback(false)
+            return;
+        }
+        if(canUseCache && userdata[device].userId) {
+            callback(userdata[device].userId)
+            return;
+        }
         pullUserIdFromDevice(pullDeviceId(req), (id) => {
             if(id.type) {
+                if(canUseCache && !userdata[device].userId) {
+                    userdata[device].userId = "none"
+                    fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
+                }
                 callback(false)
                 return;
+            }
+            if(canUseCache && !userdata[device].userId) {
+                userdata[device].userId = id;
+                fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
             }
             callback(id)
         })
@@ -2123,7 +2525,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             let context = new userMetadata.root.contextType()
             let client = new userMetadata.root.contextType.clientType()
             client.setClientnumber(3)
-            client.setClientversion("20.51.39")
+            client.setClientversion("21.16")
             client.setOsname("Android")
             client.setOsversion("14")
             client.setAndroidsdkversion(34)
@@ -2183,7 +2585,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
 
         if(videos.length == 1) {
             setupYouTube(device, (h) => {
-                fetch("https://www.youtube.com/youtubei/v1/video/delete", {
+                fetch(hostname + "/youtubei/v1/video/delete", {
                     "headers": h,
                     "method": "POST",
                     "body": JSON.stringify({
@@ -2197,7 +2599,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             })
         } else {
             setupYouTube(device, (h) => {
-                fetch("https://www.youtube.com/youtubei/v1/creator/enqueue_creator_bulk_delete", {
+                fetch(hostname + "/youtubei/v1/creator/enqueue_creator_bulk_delete", {
                     "headers": h,
                     "method": "POST",
                     "body": JSON.stringify({
@@ -2411,7 +2813,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
         let context = new userMetadata.root.contextType()
         let client = new userMetadata.root.contextType.clientType()
         client.setClientnumber(3)
-        client.setClientversion("20.51.39")
+        client.setClientversion("21.16.256")
         client.setOsname("Android")
         client.setOsversion("14")
         client.setAndroidsdkversion(34)
@@ -2504,7 +2906,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             ).toString("base64")
 
             setupYouTube(device, (h) => {
-                fetch("https://www.youtube.com/youtubei/v1/browse", {
+                fetch(hostname + "/youtubei/v1/browse", {
                     "method": "POST",
                     "headers": h,
                     "body": JSON.stringify({
@@ -2654,11 +3056,14 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
         }
         if(completeDescription.includes(delimiter)) {
             // remove previous properties
-            let part = completeDescription.split("\n\n" + delimiter + " ")[1]
-                       .split("\n\n")[0]
-            completeDescription = completeDescription.replace(
-                "\n\n" + delimiter + " " + part, ""
-            )
+            try {
+                let part = completeDescription.split("\n\n" + delimiter + " ")[1]
+                           .split("\n\n")[0]
+                completeDescription = completeDescription.replace(
+                    "\n\n" + delimiter + " " + part, ""
+                )
+            }
+            catch(error){}
         }
 
         if(completeDescription.includes("-- x-yt2009-custom")) {
@@ -2679,7 +3084,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
                 textData.push(`${delimiter} ${p}: ${data[p]}`)
             }
         }
-        textData = textData.join("\n")
+        textData = textData.join("\n").split("+").join(" ")
 
         completeDescription = completeDescription.replace(
             "//properties-insert", textData
@@ -2702,7 +3107,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
         }
 
         setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse", {
+            fetch(hostname + "/youtubei/v1/browse", {
                 "method": "POST",
                 "headers": h,
                 "body": JSON.stringify({
@@ -2998,6 +3403,7 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
 
             let videoId = n.inboxNotificationThumbnail
                            .thumbnail.image.sources[0].url;
+            if(!videoId) return;
             videoId = videoId.split("vi/")[1].substring(0,11)
 
             if(!neededVideos.includes(videoId)) {
@@ -3021,8 +3427,45 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
             parsedNotifications.push(notif)
         }
 
+        function finalizeNotifications() {
+            function sendNotifications() {
+                parsedNotifications = parsedNotifications.sort((a,b) => {
+                    return b.time - a.time
+                })
+                callback(parsedNotifications)
+            }
+
+            if(neededVideos.length >= 1
+            && config.data_api_key) {
+                utils.dataApiBulk(neededVideos, [
+                    "title", "description"
+                ], (data) => {
+                    let copy = parsedNotifications;
+                    for(let v in data) {
+                        copy = parsedNotifications.map((a) => {
+                            if(a.needed && a.id == v) {
+                                a.title = utils.xss(
+                                    data[v].title || ""
+                                )
+                                a.description = utils.xss(
+                                    data[v].description || ""
+                                )
+                                a.needed = null;
+                                delete a.needed;
+                            }
+                            return a;
+                        })
+                    }
+                    parsedNotifications = copy;
+                    sendNotifications()
+                })
+            } else {
+                sendNotifications()
+            }
+        }
+
         setupYouTube(device, (h) => {
-            fetch("https://www.youtube.com/youtubei/v1/browse", {
+            fetch(hostname + "/youtubei/v1/browse", {
                 "method": "POST",
                 "headers": h,
                 "body": JSON.stringify({
@@ -3030,8 +3473,27 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
                     "browseId": "FEnotifications_inbox"
                 })
             }).then(r => {r.json().then(r => {
-                //fs.writeFileSync("./" + Date.now() + ".json", JSON.stringify(r))
+                if((r.error && r.error.message
+                && r.error.message.includes("convert server response"))
+                || req.query.test_force_proto == 1) {
+                    if(config.env == "dev") {
+                        console.log("pchelper notifications fail, retry proto")
+                    }
+                    // needs proto retry
+                    this.notificationsProto(req, (n) => {
+                        parsedNotifications = n.parsedNotifications
+                        neededVideos = n.neededVideos
+                        finalizeNotifications()
+                    })
+                    return;
+                }
                 try {
+                    if(!r.contents && config.dev_report_mh_fail_notif) {
+                        fs.writeFileSync(
+                            "../media/dev_mobilehelper_fail_n" + Date.now(),
+                            JSON.stringify(r)
+                        )
+                    }
                     r = r.contents.singleColumnBrowseResultsRenderer.tabs[0]
                         .tabRenderer.content.sectionListRenderer.contents
                     r = r.filter(s => {
@@ -3059,44 +3521,962 @@ http://${config.ip}:${config.port}/gsign?device=${device}`,
                         parseStandardNotification(n)
                     }
                 })
-
-                function sendNotifications() {
-                    parsedNotifications = parsedNotifications.sort((a,b) => {
-                        return b.time - a.time
-                    })
-                    callback(parsedNotifications)
-                }
-
-                if(neededVideos.length >= 1
-                && config.data_api_key) {
-                    utils.dataApiBulk(neededVideos, [
-                        "title", "description"
-                    ], (data) => {
-                        let copy = parsedNotifications;
-                        for(let v in data) {
-                            copy = parsedNotifications.map((a) => {
-                                if(a.needed && a.id == v) {
-                                    a.title = utils.xss(
-                                        data[v].title || ""
-                                    )
-                                    a.description = utils.xss(
-                                        data[v].description || ""
-                                    )
-                                    a.needed = null;
-                                    delete a.needed;
-                                }
-                                return a;
-                            })
-                        }
-                        parsedNotifications = copy;
-                        sendNotifications()
-                    })
-                } else {
-                    sendNotifications()
-                }
-
+                
+                finalizeNotifications()
             })})
         }, req)
+    },
+
+    "notificationsProtoShortcut": function(f) {
+        // protoShortcut -- application-specific and a **shortcut**
+        // way of extraction!! will skip a few things!!!
+        // we just hope that the googlys will fix their jsons 
+        // (for users with new messages?) and this can be removed shortly
+        function notifId(n) {
+            return crypto.createHash("sha1").update(
+                `${n.from}${n.type}${n.commentContent||n.id||n.title||""}`
+            ).digest("hex").substring(0, 16)
+        }
+
+        let neededVideos = []
+        let parsedNotifications = []
+        let notifs = f.split("*inbox_notification.eml") // ignore expandable
+        notifs.shift()
+        notifs.forEach(n => {
+            let parsedType = ""
+            let notificationEntry = {}
+            if(n.includes("Uploaded: ")) {
+                parsedType = "upload"
+            } else if(n.includes("Replied: ")) {
+                parsedType = "reply"
+            } else if(n.includes("Commented: ")) {
+                parsedType = "comment"
+            } else if(n.includes("You got a like")) {
+                parsedType = "like"
+            }
+
+            let sentDate = ""
+            let lines = n.split("\n")
+            function getSentDate() {
+                let possibilities = [
+                    "second ago",
+                    "seconds ago",
+                    "minute ago",
+                    "minutes ago",
+                    "hour ago",
+                    "hours ago",
+                    "day ago",
+                    "days ago",
+                    "week ago",
+                    "weeks ago",
+                    "month ago",
+                    "months ago",
+                    "year ago",
+                    "years ago"
+                ]
+                let possibilitiesLine = ""
+                possibilities.forEach(p => {
+                    let line = lines.filter(s => {
+                        return s.includes(p)
+                    })
+                    if(line[0]) {
+                        possibilitiesLine = line[0].split(" ago")[0] + " ago"
+                        possibilitiesLine = possibilitiesLine.split("")
+                        while(possibilitiesLine[0]
+                        && possibilitiesLine[0].charCodeAt(0) < 48) {
+                            possibilitiesLine.shift()
+                        }
+                        possibilitiesLine = possibilitiesLine.join("")
+                    }
+                })
+                sentDate = possibilitiesLine
+            }
+
+            let sender = ""
+            function getSender() {
+                let isDiscarded = false;
+                let line = lines.filter(s => {
+                    return ((s.includes("Roboto-Bold")
+                        && s.includes("2\x11"))
+                        || (s.includes("Roboto-Bold")
+                        && lines[lines.indexOf(s) - 1].includes("2\x11")))
+                })
+                if(line[0]) {
+                    line = line[0]
+                    if(!line.includes("2\x11")) {
+                        let i = lines.indexOf(line)
+                        line = lines[i - 1] // should be on line before
+                        if(!line.includes("2\x11")) {
+                            // parsing error, discard
+                            isDiscarded = true;
+                        }
+                    }
+                    if(isDiscarded) return ""
+                    line = line.split("")
+                    while(line[0] && line[0].charCodeAt(0) < 48) {
+                        line.shift()
+                    }
+                    line = line.join("").split("2\x11")[0]
+                    sender = line;
+                }
+            }
+
+            let senderAvatar = ""
+            function getSenderAvatar() {
+                let line = lines.filter(s => {
+                    return (s.includes("yt3.ggpht.com")
+                        || s.includes("googleusercontent.com"))
+                })
+                if(line[0]) {
+                    line = "http" + line[0].split("http")[1].split(" ")[0]
+                    senderAvatar = line;
+                }
+            }
+
+            let videoId = ""
+            function getVideoId() {
+                let line = lines.filter(s => {
+                    return ((s.includes("vi_webp/")
+                        || s.includes("vi/"))
+                        && (s.includes("default.")
+                        || s.includes("frame0.")))
+                })
+                if(line[0]) {
+                    line = line[0].split(/vi\_webp|vi/).filter(s => {
+                        return s.includes("default.") || s.includes("frame0.")
+                    })[0].split("/")[1]
+                    if(line.length == 11) {
+                        videoId = line
+                        if(!neededVideos.includes(videoId)) {
+                            neededVideos.push(videoId)
+                        }
+                    }
+                }
+            }
+
+            function fillAsCommentNotification(type, content) {
+                getSentDate()
+                getVideoId()
+                getSender()
+                getSenderAvatar()
+                let time = new Date(
+                    utils.relativeToAbsoluteApprox(sentDate)
+                ).getTime()
+                notificationEntry = {
+                    "from": sender.replace("@", ""),
+                    "thumbnail": senderAvatar,
+                    "commentContent": utils.xss(content),
+                    "type": type,
+                    "date": sentDate,
+                    "id": videoId,
+                    "time": time,
+                    "needed": true,
+                    "p": true
+                }
+                notificationEntry.notificationId = notifId(notificationEntry)
+                parsedNotifications.push(notificationEntry)
+            }
+
+            switch(parsedType) {
+                case "upload": {
+                    let title = n.split("Uploaded: ")[1].split("\x04")[0]
+                    if(title.endsWith("2")) {
+                        title = title.split("2")
+                        title.pop()
+                        title = title.join("2")
+                    }
+                    getSentDate()
+                    getSender()
+                    getSenderAvatar()
+                    getVideoId()
+                    if(title && sentDate && sender && senderAvatar && videoId) {
+                        let time = new Date(
+                            utils.relativeToAbsoluteApprox(sentDate)
+                        ).getTime()
+                        notificationEntry = {
+                            "from": sender,
+                            "type": "upload",
+                            "date": sentDate,
+                            "title": utils.xss(title),
+                            "id": videoId,
+                            "time": time,
+                            "thumbnail": senderAvatar,
+                            "p": true
+                        }
+                        notificationEntry.notificationId = notifId(
+                            notificationEntry
+                        )
+                        parsedNotifications.push(notificationEntry)
+                    }
+                    break;
+                }
+                case "comment": {
+                    let l = lines.filter(s => {
+                        return s.includes("Commented: ")
+                    })[0].split("Commented: ")[1]
+                    l = l.split("2\x04")[0]
+                    if(l.startsWith("\"")) {
+                        l = l.split("\"")
+                        l.shift()
+                        l.pop()
+                        l = l.join("\"")
+                    }
+                    let content = l;
+                    fillAsCommentNotification("comment", content)
+                    break;
+                }
+                case "reply": {
+                    let l = lines.filter(s => {
+                        return s.includes("Replied: ")
+                    })[0].split("Replied: ")[1]
+                    l = l.split("2\x04")[0]
+                    if(l.startsWith("\"")) {
+                        l = l.split("\"")
+                        l.shift()
+                        l.pop()
+                        l = l.join("\"")
+                    }
+                    let content = l;
+                    fillAsCommentNotification("comment", content)
+                    break;
+                }
+                case "like": {
+                    let l = lines[lines.indexOf(lines.filter(s => {
+                        return s.includes("You got a like")
+                    })[0]) - 1]
+                    let content = l.split("2\x04")[0].split("\"")
+                    content.shift()
+                    content.pop()
+                    content = content.join("\"")
+                    getSentDate()
+                    getVideoId()
+                    let t = "/assets/site-assets/comment-notification-star.png"
+                    if(content && sentDate && videoId) {
+                        let time = new Date(
+                            utils.relativeToAbsoluteApprox(sentDate)
+                        ).getTime()
+                        content = [
+                            "Congratulations! Your comment got a like:",
+                            content
+                        ].join(" ")
+                        notificationEntry = {
+                            "id": videoId,
+                            "from": "Comment Like",
+                            "content": utils.xss(content),
+                            "needed": true,
+                            "p": true,
+                            "date": sentDate,
+                            "time": time,
+                            "thumbnail": t,
+                            "type": "message",
+                            "additionalHeader": "has_video_data",
+                            "parsableType": "comment_like"
+                        }
+                        notificationEntry.notificationId = notifId(
+                            notificationEntry
+                        )
+                        parsedNotifications.push(notificationEntry)
+                    }
+                    break;
+                }
+            }
+        })
+
+        return {
+            "parsedNotifications": parsedNotifications,
+            "neededVideos": neededVideos
+        }
+    },
+
+    "notificationsProto": function(req, callback) {
+        let device = pullDeviceId(req);
+        if(!userdata[device]) {
+            callback([])
+            return;
+        }
+        setupYouTube(device, (h) => {
+            let url = [
+                "https://youtubei.googleapis.com/youtubei/v1/browse",
+                "?alt=proto&fields=contents"
+            ].join("")
+            fetch(url, {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "browseId": "FEnotifications_inbox"
+                })
+            }).then(r => {r.text().then(r => {
+                let notifications = {
+                    "parsedNotifications": [], "neededVideos": []
+                }
+                try {
+                    notifications = this.notificationsProtoShortcut(r)
+                }
+                catch(error) {
+                    console.log(error)
+                }
+
+                callback(notifications)
+            })})
+        }, req)
+    },
+
+    "channelForPolls": function(req, res) {
+        let device = pullDeviceId(req);
+        if(!userdata[device]
+        || !req.headers
+        || !req.headers.source) {
+            res.sendStatus(400)
+            return;
+        }
+
+        require("./yt2009channels").get_id(req.headers.source, (uid) => {
+            if(!uid) {
+                res.sendStatus(400)
+                return;
+            }
+            let continuation = new browseNavigation.root()
+            let navi = new browseNavigation.root.browseNavigation()
+            navi.setBrowseid(uid)
+            navi.setParams("EgVwb3N0cw%3D%3D")
+            continuation.setMsg(navi)
+            continuation = Buffer.from(continuation.serializeBinary())
+
+            let root = new customizableRequest.root()
+            let context = new customizableRequest.root.contextType()
+            let client = new customizableRequest.root.contextType.clientType()
+            client.setClientnumber(3)
+            client.setClientversion("21.16")
+            client.setD(1)
+            context.addClient(client)
+            root.addContext(context)
+            root.setContinuation(
+                encodeURIComponent(continuation.toString("base64"))
+            )
+            let pbmsg = Buffer.from(root.serializeBinary())
+
+            setupYouTube(device, (h) => {
+                h["Content-Type"] = "application/x-protobuf"
+                h["x-goog-api-format-version"] = "2"
+                fetch("https://youtubei.googleapis.com/youtubei/v1/browse?alt=json", {
+                    "method": "POST",
+                    "headers": h,
+                    "body": pbmsg
+                }).then(r => {r.json().then(r => {
+                    let outputData = {}
+
+                    let c = []
+                    c = r.continuationContents.sectionListContinuation
+                         .contents[0].itemSectionRenderer.contents;
+                    c = c.filter(s => {
+                        return JSON.stringify(s).includes("pollPostRootModel")
+                    }).map(s => {
+                        try {
+                            return s.elementRenderer.newElement.type
+                                    .componentType.model.pollPostRootModel
+                                    .data.pollAttachment.pollAttachmentViewModel
+                                    .choices;
+                        }
+                        catch(error) {return null;}
+                    }).filter(s => {return !!s})
+                    c.forEach(pollChoices => {
+                        let postId = false;
+                        let choices = []
+                        pollChoices.forEach(choice => {
+                            choice = choice.pollChoiceViewModel
+                            postId = commentActions.root.deserializeBinary(
+                                choice.selectedPollAction.split("%")[0]
+                            ).toObject().id
+
+                            if(userdata[device].commentActions
+                            && userdata[device].commentActions[postId] !== null
+                            && userdata[device].commentActions[postId] !== undefined) {
+                                let action = userdata[device]
+                                             .commentActions[postId]
+                                choice.picked = (action == choice.id)
+                            }
+
+                            choices.push(choice)
+                        })
+                        outputData[postId] = choices
+                    })
+
+                    let translation = templates.pollChoiceTranslations(req)
+                    outputData.languageTranslations = translation;
+
+                    if(req.query.format !== "html") {
+                        res.send(outputData)
+                    } else {
+                        let prebuiltHTML = []
+                        for(let p in outputData) {
+                            prebuiltHTML.push([
+                                "POLL-DATA-" + p,
+                                templates.pollChoiceRender(outputData[p], req)
+                            ].join("========="))
+                        }
+                        res.send(prebuiltHTML.join("\n"))
+                    }
+                    
+                })})
+            }, req)
+        })
+    },
+
+    "performCommentAction": function(req, res) {
+        let device = pullDeviceId(req);
+        if(!req.body || !req.body.toString
+        || !userdata[device]) {
+            res.sendStatus(400)
+            return;
+        }
+        // write action to pchelper userdata
+        let actionToken = req.body.toString()
+        let actionTokenDeserialized = {}
+        try {
+            actionTokenDeserialized = commentActions.root.deserializeBinary(
+                actionToken.split("%")[0]
+            ).toObject()
+        }
+        catch(error) {}
+        if(!actionTokenDeserialized.id) {
+            res.sendStatus(500)
+            return;
+        }
+        if(!userdata[device].commentActions) {
+            userdata[device].commentActions = {}
+        }
+        let postId = actionTokenDeserialized.id
+        if(actionTokenDeserialized.pollselectionid !== null
+        && actionTokenDeserialized.pollselectionid !== undefined
+        && !actionTokenDeserialized.videoid) {
+            // channel poll
+            let selectId = actionTokenDeserialized.pollselectionid
+            userdata[device].commentActions[postId] = selectId
+        } else if(actionTokenDeserialized.videoid !== null
+        && actionTokenDeserialized.videoid !== undefined
+        && postId) {
+            // comment like/dislike
+            let selectId = actionTokenDeserialized.action
+            userdata[device].commentActions[postId] = selectId
+        }
+        fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
+        // send to youtube
+        setupYouTube(device, (h) => {
+            let url = [
+                "https://youtubei.googleapis.com",
+                "/youtubei/v1/comment/perform_comment_action",
+                "?prettyPrint=false"
+            ].join("")
+            fetch(url, {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "actions": [actionToken]
+                })
+            }).then(r => {
+                res.status(r.status).send("innertube_response=" + r.status)
+            })
+        }, req)
+    },
+
+    "openInsightRequest": function(
+        req, endpoint, params, callback, requireFullResponse,
+        timelyChip
+    ) {
+        const timelyChipReadout = {
+            "whole": 1,
+            "week": 6,
+            "28days": 7,
+            "90days": 13,
+            "365days": 14,
+            "thisMonth": 12,
+            "lastMonth": 22,
+            "twoMonthsPrior": 23,
+            "yearBefore": 15,
+            "thisYear": 16
+        }
+        let device = pullDeviceId(req);
+        if(!userdata[device]) {
+            callback(false)
+            return;
+        }
+        let root = new customizableRequest.root()
+        let context = new customizableRequest.root.contextType()
+        let client = new customizableRequest.root.contextType.clientType()
+        client.setClientnumber(14) // ANDROID_CREATOR
+        client.setClientversion("25.49.100")
+        context.addClient(client)
+        root.addContext(context)
+        if(params.browseId) {
+            root.setBrowseid(params.browseId)
+        }
+        if(params.params) {
+            root.setParams(params.params)
+        }
+        if(params.continuation) {
+            root.setContinuation(params.continuation)
+        }
+        if(params.creatorQuery) {
+            root.setCreatorquery(params.creatorQuery)
+        }
+        if(timelyChip) {
+            let chip = new creatorRequestSpecifics.creatorChipConfig()
+            let chipMsg = new creatorRequestSpecifics.chipRender()
+            let chipContent = new creatorRequestSpecifics.chipRender.contents()
+            chipContent.setRelcurrenttime(Math.floor(Date.now() / 1000))
+            let crun = new creatorRequestSpecifics.chipRender.run()
+            if(params.ownChannelId) {
+                crun.setChannelid(params.ownChannelId)
+            } else if(params.videoId) {
+                crun.setVideoid(params.videoId)
+            }
+            chipContent.setChannelid(crun)
+            chipContent.setTimeid(
+                timelyChipReadout[timelyChip] || timelyChip || 7
+            )
+            chipMsg.setContent(chipContent)
+            chip.setChip(chipMsg)
+            root.setChipconfig(chip)
+        }
+        root.setNavigationtype(0) // "BROWSE_NAVIGATION_TYPE_REPLACE_ALL"
+        let pbmsg = Buffer.from(root.serializeBinary())
+        setupYouTube(device, (h) => {
+            let url = [
+                "https://youtubei.googleapis.com/youtubei/v1/" + endpoint,
+                "?prettyPrint=false&alt=json",
+                (!requireFullResponse ? "&fields=contents" : ""),
+            ].join("")
+            h["Content-Type"] = "application/x-protobuf"
+            h["x-goog-api-format-version"] = "2"
+            fetch(url, {
+                "method": "POST",
+                "headers": h,
+                "body": pbmsg
+            }).then(r => {r.json().then(r => {
+                callback(r)
+            })})
+        }, req)
+    },
+
+    "openDatasyncId": function(req, callback) {
+		let device = pullDeviceId(req)
+        if(!userdata[device]) {
+            callback(false)
+            return;
+        }
+        if(datasyncIdCaching[device] && !req.noCache) {
+            callback(datasyncIdCaching[device])
+            return;
+        }
+		refreshTube(device, () => {
+            pullAllYouTubeAccounts(userdata[device], (data) => {
+                let datasyncId = false;
+                data.forEach(a => {
+                    if(a.selected) {
+                        datasyncId = a.datasyncId
+                    }
+                })
+                datasyncIdCaching[device] = datasyncId
+                setTimeout(() => {
+                    datasyncIdCaching[device] = null;
+                    delete datasyncIdCaching[device]
+                }, 1000 * 60 * 3)
+                callback(datasyncId)
+            })
+        })
+	},
+
+    "openRequestTest": function(req, callbac) {
+        let device = pullDeviceId(req);
+        if(!req.body || !req.body.toString
+        || !userdata[device]) {
+            res.sendStatus(400)
+            return;
+        }
+        let alt = req.query.alt || "json"
+        let domain = "www.youtube.com"
+        if(alt !== "json") {
+            domain = "youtubei.googleapis.com"
+        }
+        let endpoint = req.query.endpoint || "browse"
+        setupYouTube(device, (h) => {
+            fetch("https://"+ domain +"/youtubei/v1/" + endpoint + "?fields=contents&alt=" + alt, {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "browseId": req.query.browse_id || "FEnotifications_inbox",
+                    "params": req.query.params || null
+                })
+            }).then(r => {r.buffer().then(r => {
+                callbac(r)
+            })})
+        }, req)
+    },
+
+    "commentRate": function(req, res) {
+        let commentId = req.headers.comment
+        let videoId = req.headers.source.split("v=")[1]
+                         .split("&")[0]
+                         .substring(0,11);
+        let initial = parseInt(req.headers.initial)
+        if(isNaN(initial) || videoId.length !== 11) {
+            res.sendStatus(400)
+            return;
+        }
+        let actionNumber = req.headers.rating == "dislike"
+                         ? 4 : 5 // default like (5)
+        let action = new commentActions.root()
+        action.setAction(actionNumber)
+        if(req.headers.rating == "dislike") {
+            action.setA(2)
+        }
+        action.setId(commentId)
+        action.setVideoid(videoId)
+        action = utils.base64toUrl(
+            Buffer.from(action.serializeBinary()
+        ).toString("base64"))
+        req.body = action;
+        req.body.toString = function() {
+            return action;
+        }
+        this.performCommentAction(req, {
+            "sendStatus": function(status) {
+                res.sendStatus(status)
+            },
+            "status": function(s) {
+                res.status(s)
+                if(s >= 400) {
+                    // fail
+                    res.send("")
+                } else {
+                    // success
+                    if(actionNumber == 5) {
+                        // liked
+                        res.send("rating:" + (initial + 1))
+                    } else {
+                        // disliked
+                        res.send("rating:" + (initial - 1))
+                    }
+                }
+                return {"send": function(z) {}}
+            },
+            "send": (z) => {}
+        })
+    },
+
+    "getCommentActions": function(req) {
+        let device = pullDeviceId(req);
+        if(!userdata[device]) {
+            return false;
+        }
+        return userdata[device].commentActions
+    },
+
+    "commentReply": function(videoId, ogCommentId, content, req, callback) {
+        let device = pullDeviceId(req);
+        if(!userdata[device]) {
+            callback({"r": false})
+            return;
+        }
+        if(content && content.startsWith("{")) {
+            try {
+                content = JSON.parse(content).comment;
+            }
+            catch(error){}
+        }
+        let r = new commentActions.create_comment_reply()
+        r.setVideoid(videoId)
+        r.setCommentid(ogCommentId)
+        r = utils.base64toUrl(
+            Buffer.from(r.serializeBinary()
+        ).toString("base64"))
+        setupYouTube(device, (h) => {
+            fetch("https://youtubei.googleapis.com/youtubei/v1/comment/create_comment_reply", {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "createReplyParams": r,
+                    "commentText": content
+                })
+            }).then(r => {r.json().then(r => {
+                let commentId = ""
+                try {
+                    commentId = r.contents.commentRenderer.commentId
+                }
+                catch(error){}
+                callback({"r": true, "c": content, "i": commentId})
+            })})
+        }, req)
+    },
+
+    "getMessagingInviteLink": function(req, callback) {
+        // broken: waiting for yt to fix this feature
+
+        let device = pullDeviceId(req);
+        if(!userdata[device]) {
+            res.sendStatus(400)
+            return;
+        }
+
+        let root = new customizableRequest.root()
+        let context = new customizableRequest.root.contextType()
+        let client = new customizableRequest.root.contextType.clientType()
+        client.setClientnumber(3)
+        client.setClientversion("21.16")
+        client.setD(1)
+        context.addClient(client)
+        root.addContext(context)
+        root.setBrowseid("igICCAE%3D")
+        let pbmsg = Buffer.from(root.serializeBinary())
+
+        setupYouTube(device, (h) => {
+            h["Content-Type"] = "application/x-protobuf"
+            h["x-goog-api-format-version"] = "2"
+            fetch(hostname+"/youtubei/v1/share/get_share_panel", {
+                "method": "POST",
+                "headers": h,
+                "body": pbmsg
+            }).then(r => {r.json().then(r => {
+                try {
+                    let s = r.contents.unifiedSharePanelRenderer.contents[0]
+                             .thirdPartyNetworkSection.shareTargets[0]
+                             .shareTargetServiceUpdateRenderer.serviceEndpoint
+                             .sendShareExternallyEndpoint
+                             .sendShareResponseNoConversation.navigationEndpoint
+                             .copyTextEndpoint.text
+                    if(s.includes("/sharing/invite/")) {
+                        callback(
+                            "https://youtube.com/sharing/invite/" +
+                            s.split("sharing/invite/")[1]
+                        )
+                    }
+                }
+                catch(error) {
+                    let s = JSON.stringify(r)
+                    if(s.includes("/sharing/invite/")) {
+                        callback(
+                            "https://youtube.com/sharing/invite/" +
+                            s.split("sharing/invite/")[1]
+                             .split("\"")[0].split("'")[0]
+                        )
+                    } else {
+                        callback(false)
+                    }
+                }
+            })})
+        }, req)
+    },
+
+    "requestStatsUrl": function(req, url) {
+        let device = pullDeviceId(req);
+        if(!userdata[device] || !url || !url.includes("api/stats/")) {
+            return;
+        }
+
+        setupYouTube(device, (h) => {
+            this.openDatasyncId(req, (datasyncId) => {
+                h["x-goog-datasync-id"] = datasyncId
+                h["x-goog-request-time"] = Date.now()
+                h["x-goog-event-time"] = req.query.rt || Date.now()
+                if(yt2009exports.read().youtubeIp) {
+                    h["host"] = "www.youtube.com"
+                    let req = https.request({
+                        "host": yt2009exports.read().youtubeIp,
+                        "port": 443,
+                        "servername": "www.youtube.com",
+                        "headers": h,
+                        "path": "/" + url.split("youtube.com/")[1]
+                    }, (res) => {});
+                    req.end();
+                    return;
+                }
+                fetch(url, {
+                    "method": "POST",
+                    "headers": h,
+                    "body": null
+                }).then(r => {})
+            })
+        }, req)
+    },
+
+    "requestWatchHistory": function(req, callback) {
+        let device = pullDeviceId(req)
+        if(!userdata[device]) {
+            res.sendStatus(400);
+            return;
+        }
+        let continuation = new browseNavigation.root()
+        let navi = new browseNavigation.root.browseNavigation()
+        navi.setBrowseid("FEhistory")
+        continuation.setMsg(navi)
+        continuation = utils.base64toUrl(
+            Buffer.from(continuation.serializeBinary()).toString("base64")
+        )
+        if(req.query.continuation) {
+            continuation = req.query.continuation
+        }
+        setupYouTube(device, (h) => {
+            fetch(hostname + "/youtubei/v1/browse?fields=continuationContents", {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "continuation": continuation
+                })
+            }).then(r => {r.json().then(r => {
+                if(req.raw) {
+                    callback(r)
+                    return;
+                }
+                try {
+                    let videos = []
+                    let conts = r.continuationContents
+                                 .sectionListContinuation
+                                 .continuations
+                    r = r.continuationContents.sectionListContinuation.contents
+                    r.forEach(section => {
+                        if(section.itemSectionRenderer
+                        && section.itemSectionRenderer.contents) {
+                            section = section.itemSectionRenderer.contents
+                        }
+                        if(section.forEach) {
+                        section.forEach(v => {if(v.compactVideoRenderer) {
+                                v = v.compactVideoRenderer
+                                let id = v.videoId;
+                                let views = "";
+                                if(v.viewCountText && v.viewCountText.runs) {
+                                    views = v.viewCountText.runs[0].text
+                                }
+                                if(views) {
+                                    try {
+                                        if(views.toLowerCase().includes("no ")) {
+                                            views = 0;
+                                        }
+                                    }
+                                    catch(error){}
+                                }
+                                let title = false;
+                                if(v.title && v.title.runs) {
+                                    title = v.title.runs[0].text
+                                }
+                                let removeToken = false;
+                                try {
+                                    let rm = v.menu.menuRenderer.items.filter(s => {
+                                        return (
+                                            s
+                                         && s.menuServiceItemRenderer
+                                         && s.menuServiceItemRenderer.icon
+                                         && s.menuServiceItemRenderer
+                                             .icon.iconType == "REMOVE"
+                                        )
+                                    })[0].menuServiceItemRenderer
+                                    removeToken = rm.serviceEndpoint
+                                                    .feedbackEndpoint
+                                                    .feedbackToken
+                                }
+                                catch(error){}
+                                videos.push({
+                                    "type": "video",
+                                    "id": id,
+                                    "views": views ? views.split(" ")[0] : "",
+                                    "title": title,
+                                    "removeToken": removeToken
+                                })
+                            }
+                        })}
+                    })
+                    let continuation = ""
+                    if(conts && conts.forEach) {
+                        conts.forEach(c => {
+                            if(c.nextContinuationData
+                            && c.nextContinuationData.continuation) {
+                                continuation = c.nextContinuationData
+                                                .continuation
+                            }
+                        })
+                    }
+                    if(continuation) {
+                        videos.push({
+                            "type": "continuation",
+                            "token": continuation
+                        })
+                    }
+                    callback(videos)
+                }
+                catch(error) {callback(false)}
+            })})
+        })
+    },
+
+    "removeFromHistory": function(req, res) {
+        let device = pullDeviceId(req)
+        if(!userdata[device] || !utils.isAuthorized(req)) {
+            res.sendStatus(401);
+            return;
+        }
+        if(!req.body
+        || !req.body.toString) {
+            res.sendStatus(400)
+            return;
+        }
+        let feedbackTokens = req.body.toString().split(",")
+        setupYouTube(device, (h) => {
+            fetch(hostname + "/youtubei/v1/feedback?prettyPrint=false", {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "feedbackTokens": feedbackTokens
+                })
+            }).then(r => {
+                res.sendStatus(r.status)
+            })
+        })
+    },
+
+    "getWatchHistoryClearToken": function(req, callback) {
+        let device = pullDeviceId(req)
+        if(!userdata[device] || !utils.isAuthorized(req)) {
+            callback(false);
+            return;
+        }
+        setupYouTube(device, (h) => {
+            fetch(hostname + "/youtubei/v1/browse?fields=toolbarMenu", {
+                "method": "POST",
+                "headers": h,
+                "body": JSON.stringify({
+                    "context": androidContext,
+                    "browseId": "FEhistory"
+                })
+            }).then(r => {r.json().then(r => {
+                if(req.query.format == "raw") {
+                    callback(r)
+                    return;
+                }
+                try {
+                    let i = r.toolbarMenu.menuRenderer.items.filter(s => {
+                        return s
+                            && s.menuNavigationItemRenderer
+                            && s.menuNavigationItemRenderer.icon
+                            && s.menuNavigationItemRenderer.icon.iconType
+                               == "DELETE"
+                    })[0]
+                    if(!i) {
+                        callback(false)
+                        return;
+                    }
+                    i = i.menuNavigationItemRenderer.navigationEndpoint
+                         .confirmDialogEndpoint.content.confirmDialogRenderer
+                         .confirmEndpoint.feedbackEndpoint.feedbackToken;
+                    callback(i)
+                }
+                catch(error) {callback(false)}
+            })})
+        })
     }
 }
 
@@ -3214,7 +4594,7 @@ function pullYouTubeAuth(userdata, callback) {
 function pullYouTubeAccounts(loginData, callback) {
     let h = JSON.parse(JSON.stringify(androidHeaders))
     h.Authorization = `Bearer ${decryptWthIk(loginData.yAuth)}`
-    fetch("https://www.youtube.com/youtubei/v1/account/accounts_list", {
+    fetch(hostname + "/youtubei/v1/account/accounts_list", {
         "method": "POST",
         "headers": h,
         "body": JSON.stringify({
@@ -3266,7 +4646,7 @@ function pullAllYouTubeAccounts(loginData, callback) {
     if(loginData.pageId && !loginData.isFirst) {
         h["x-goog-pageid"] = loginData.pageId
     }
-    fetch("https://www.youtube.com/youtubei/v1/account/accounts_list", {
+    fetch(hostname + "/youtubei/v1/account/accounts_list", {
         "method": "POST",
         "headers": h,
         "body": JSON.stringify({
@@ -3319,12 +4699,22 @@ function pullAllYouTubeAccounts(loginData, callback) {
                     }
                     catch(error) {console.log(error)}
                     if(!a.isRedirectToStudio) {
+                        let datasync = null
+                        try {
+                            datasync = a.serviceEndpoint.signInEndpoint
+                                        .directSigninIdentity.datasyncIdToken
+                                        .datasyncIdToken
+                        }
+                        catch(error) {}
+                        if(!a.serviceEndpoint
+                        || !a.serviceEndpoint.signInEndpoint) return;
                         accounts.push({
                             "name": name.name,
                             "handle": name.handle,
                             "pageId": a.serviceEndpoint.signInEndpoint
                                        .directSigninIdentity
                                        .effectiveObfuscatedGaiaId,
+                            "datasyncId": datasync,
                             "selected": a.isSelected,
                             "avatar": avatarUrl
                         })
@@ -3391,19 +4781,28 @@ function pullDeviceId(req) {
     && req.headers.cookie.includes("pchelper_user=")) {
         deviceId = req.headers.cookie.split("pchelper_user=")[1].split(";")[0]
     }
-    return deviceId
+    let device = gmcu(deviceId)
+    if(userdata[device] && userdata[device].alias) {
+        return userdata[device].alias
+    }
+    return gmcu(deviceId)
 }
 
 function pullUserIdFromDevice(device, callback) {
     setupYouTube(device, (h) => {
-        fetch("https://www.youtube.com/youtubei/v1/guide", {
+        fetch(hostname + "/youtubei/v1/browse?fields=contents&prettyPrint=false", {
             "method": "POST",
             "headers": h,
             "body": JSON.stringify({
-                "context": androidContext
+                "context": androidContext,
+                "browseId": "FElibrary"
             })
         }).then(r => {r.json().then(r => {
-            //fs.writeFileSync("test.json", JSON.stringify(r))
+            if(config.temp_save_mh_userid) {
+                fs.writeFileSync(
+                    "../mh_userid_response.json", JSON.stringify(r)
+                )
+            }
             let uid = JSON.stringify(r).split(" ").join("")
             if(uid.includes(`"browseId":"UC`)) {
                 uid = uid.split(`"browseId":"UC`)[1].split("\"")[0]
@@ -3412,9 +4811,14 @@ function pullUserIdFromDevice(device, callback) {
             } else {
                 uid = JSON.stringify(r)
                 // account with no channel, try to get data
-                let avatar = uid.split(`{"avatar":{"thumbnails":[{"url":"`)[1]
+                let avatar = ""
+                try {
+                    avatar = "https://yt3.ggpht.com/"
+                           + uid.split(`"https://yt3.ggpht.com/`)[1]
                                 .split('"')[0]
-                let username = uid.split(`{"accountName":{"runs":[{"text":"`)[1]
+                }
+                catch(error){}
+                let username = uid.split(`{"accountName":{"content":"`)[1]
                                   .split('"')[0]
                 callback({"type": "b", "avatar": avatar, "username": username})
             }
@@ -3424,7 +4828,6 @@ function pullUserIdFromDevice(device, callback) {
 }
 
 const crypto = require("crypto")
-const yt2009utils = require("./yt2009utils")
 const tranferIkRef = "../www-core-feather.css"
 const i = new Uint8Array([1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16])
 let ik = false;
@@ -3437,6 +4840,7 @@ function decryptWthIk(input) {
 }
 
 function encryptWithIk(input, whileIkmc) {
+    if(!input) return ""
     let d;
     if(whileIkmc) {
         let ref = tranferIkRef
@@ -3500,4 +4904,101 @@ if(userdata && !userdata.ikmc) {
     }
     ik = bt.toString().padStart(16, "0");
     fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
+}
+
+// make device ids also use ik
+if(userdata && !userdata.ikmc2) {
+    for(let u in userdata) {
+        if(u !== "ikmc" && u !== "ikmc2") {
+            let eu = "u2-" + encryptWithIk(u)
+            let p = JSON.parse(JSON.stringify(userdata[u])) //copy
+            if(p.refDevice) {
+                p.refDevice = false;
+                delete p.refDevice
+            }
+            userdata[u] == null;
+            delete userdata[u]
+            userdata[eu] = p
+        }
+    }
+    userdata.ikmc2 = 1;
+    fs.writeFileSync(userdata_fname, JSON.stringify(userdata))
+}
+
+function gmcu(device) {
+    return "u2-" + encryptWithIk(device)
+}
+
+function parseViewmodelVideo(s, partsStrategy) {
+    let l = s.lockupMetadata.lockupMetadataViewModel
+    let title = l.title.content;
+    let metadataParts = l.metadata.contentMetadataViewModel.metadataRows
+    if(partsStrategy && partsStrategy == "JOIN") {
+        metadataParts = metadataParts.filter(s => {
+            return s
+                && s.metadataParts
+                && s.metadataParts[0]
+                && s.metadataParts[0].text
+        }).map(s => {
+            return s.metadataParts[0].text.content
+        }).join(" · ")
+    } else {
+        metadataParts = metadataParts.filter(s => {
+            return s
+                && s.metadataParts
+                && s.metadataParts[0]
+                && s.metadataParts[0].text
+        })
+        if(!metadataParts[0]) return;
+        metadataParts = metadataParts[0].metadataParts[0].text.content;
+    }
+    if(!metadataParts) return;
+    let id = s.dragAndDropUrl.split("v=")[1].split("&")[0]
+    let relative = ""
+    try {
+        relative = utils.relativeToAbsoluteApprox(
+            metadataParts.split(" · ")[2]
+        )
+    }
+    catch(error) {}
+    let length = utils.time_to_seconds(s.thumbnail.timestampText)
+    let views = utils.approxSubcount(
+        metadataParts.split(" · ")[1].split(" ")[0]
+    )
+    if(isNaN(parseInt(views))) {
+        views = 0
+    }
+    let authorFull = metadataParts.split(" · ")[0]
+    let author = {}
+    try {
+        author = s.avatar.endpoint.innertubeCommand.browseEndpoint
+    }
+    catch(error) {}
+    let authorHandle = ""
+    let authorId = ""
+    if(author
+    && author.canonicalBaseUrl
+    && author.canonicalBaseUrl.includes("/@")) {
+        authorHandle = author.canonicalBaseUrl.split("/@")[1]
+    }
+    try {
+        if(s.avatar.endpoint.innertubeCommand
+            .browseEndpoint.browseId) {
+                authorId = s.avatar.endpoint.innertubeCommand
+                        .browseEndpoint.browseId
+            }
+    }
+    catch(error){}
+    if(!authorId && !partsStrategy) return;
+    return {
+        "id": id,
+        "title": title,
+        "authorId": authorId,
+        "authorHandle": authorHandle,
+        "views": views,
+        "length": length,
+        "upload": relative,
+        "authorFull": authorFull,
+        "type": "viewmodel_parsed"
+    }
 }

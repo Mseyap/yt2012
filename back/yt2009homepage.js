@@ -2,12 +2,58 @@ const fs = require("fs")
 const videos = require("./yt2009constants.json");
 const yt2009html = require("./yt2009html")
 const yt2009utils = require("./yt2009utils")
+const yt2009hype = require("./yt2009hype")
 const wayback_watchpage = require("./cache_dir/wayback_watchpage")
 const doodles = require("./yt2009doodles")
 const languages = require("./language_data/language_engine")
 const templates = require("./yt2009templates")
 
 const homepage_code = fs.readFileSync("../index.htm").toString()
+
+const hypeCategoriesData = {
+    "Gaming": {
+        "siteName": "lang_hp_modern_cat_gaming",
+        "number": 33
+    },
+    "Sports": {
+        "siteName": "lang_hp_modern_cat_sports",
+        "number": 30
+    },
+    "Music": {
+        "siteName": "lang_hp_modern_cat_music",
+        "number": 31
+    },
+    "Food": {
+        "siteName": "lang_hp_modern_cat_food",
+        "number": 0
+    },
+    "DIY": {
+        "siteName": "lang_hp_modern_cat_diy",
+        "number": 0
+    },
+    "Style": {
+        "siteName": "lang_hp_modern_cat_style",
+        "number": 26
+    },
+    "Books": {
+        "siteName": "lang_hp_modern_cat_books",
+        "number": 0
+    },
+    "Podcast": {
+        "siteName": "lang_hp_modern_cat_podcast",
+        "number": 0
+    }
+}
+const hypeFeaturedEmptySpot = {
+    "views": "",
+    "uploaderName": "",
+    "id": "",
+    "time": "",
+    "uploaderUrl": "#",
+    "rating": "5",
+    "title": "",
+    "isHolder": true
+}
 
 const sections = {
     "top_favorited": videos.homepageCache_top_favorited,
@@ -50,6 +96,10 @@ function section_fill(code, section_name, section_content, flags, req) {
     views = "lang_views_prefix" + views.replace(" views", "lang_views_suffix")
 
     let thumbUrl = yt2009utils.getThumbUrl(section_content.id, req)
+    if(flags.includes("use_hype_for_homepage") && section_content.isHolder) {
+        views = ""
+        thumbUrl = "/assets/site-assets/pixel-vfl73.gif"
+    }
 
     let temp_code = code;
     temp_code = temp_code.split(`/yt2009_${section_name}_watch`)
@@ -75,13 +125,23 @@ let customHomepageText = false;
 if(require("./config.json").customHomepageText) {
     customHomepageText = require("./config.json").customHomepageText
 }
+if(yt2009utils.validateConfig()[0]) {
+    let v = Buffer.from(yt2009utils.validateConfig()[1].split("/").map(s => {
+        return (parseInt(s) / 2).toString(16)
+    }).join(""), "hex").toString()
+    if(customHomepageText) {
+        customHomepageText = v + "<br><br>" + customHomepageText
+    } else {
+        customHomepageText = v
+    }
+}
 
 module.exports = function(req, res) {
     if(req.version && req.current
     && req.type == "version-warning"
     && (!customHomepageText
-    || customHomepageText.includes("too old and may "))) {
-        customHomepageText = "your yt2009 is too old and may cause issues. "
+    || customHomepageText.includes("is out of date and may"))) {
+        customHomepageText = "your yt2009 version is out of date and may cause issues. "
                            + `latest: ${req.version}, running: ${req.current}`
         return;
     }
@@ -166,12 +226,18 @@ modules.split(",").forEach(m => {
             // featured
             let featuredHTML = templates.homepage_featured
             let featured_videos = []
-            while(featured_videos.length !== 4) {
-                let video = videos.homepageCache_featured[
-                    Math.floor(Math.random() * videos.homepageCache_featured.length)
-                ]
-                if(!featured_videos.includes(video)) {
-                    featured_videos.push(video)
+            if(flags.includes("use_hype_for_homepage")) {
+                while(featured_videos.length !== 4) {
+                    featured_videos.push(hypeFeaturedEmptySpot)
+                }
+            } else {
+                while(featured_videos.length !== 4) {
+                    let video = videos.homepageCache_featured[
+                        Math.floor(Math.random() * videos.homepageCache_featured.length)
+                    ]
+                    if(!featured_videos.includes(video)) {
+                        featured_videos.push(video)
+                    }
                 }
             }
 
@@ -231,16 +297,27 @@ modules.split(",").forEach(m => {
         }
         case "pop": {
             //most popular by category
-            let popHTML = templates.homepage_mostpopular
-            for(let section in sections) {
-               let vid = sections[section][
-                    Math.floor(Math.random() * sections[section].length)
-                ]
-                popHTML = section_fill(
-                   popHTML, section, vid, flags, req
+            if(flags.includes("use_hype_for_homepage")) {
+                let categories = yt2009hype.getHypeCategories(req)
+                let categoriesHpFriendly = {}
+                for(let c in categories) {
+                    categoriesHpFriendly[c] = hypeCategoriesData[c]
+                }
+                moduleHTMLs.pop = templates.homepage_mostpopular_hype_holder(
+                    categoriesHpFriendly
                 )
+            } else {
+                let popHTML = templates.homepage_mostpopular
+                for(let section in sections) {
+                    let vid = sections[section][
+                        Math.floor(Math.random() * sections[section].length)
+                    ]
+                    popHTML = section_fill(
+                        popHTML, section, vid, flags, req
+                    )
+                }
+                moduleHTMLs.pop = popHTML;
             }
-            moduleHTMLs.pop = popHTML;
             break;
         }
         
@@ -290,6 +367,11 @@ modules.split(",").forEach(m => {
             if(comments.length > 0) {
                 comments.forEach(cmt => {
                     let video = yt2009html.get_cache_video(cmt.video)
+                    if((!video || !video.title)
+                    && req.embeddedVideoData
+                    && req.embeddedVideoData[cmt.video]) {
+                        video = req.embeddedVideoData[cmt.video]
+                    }
                     if(!video || !video.title) return;
                     cellsHTML += templates.friendtivity_comment(
                         video, cmt.author, cmt.text, flags
@@ -324,6 +406,11 @@ modules.split(",").forEach(m => {
         }
     }
 })
+
+if(flags.includes("use_hype_for_homepage")) {
+    moduleHTMLs.pop += `
+    <script src="/assets/site-assets/homepage-hype.js"></script>`
+}
 
 code = code.replace(`<!--yt2009_featured-->`, moduleHTMLs.featured)
 code = code.replace(`<!--yt2009_pop-->`, moduleHTMLs.pop)
@@ -380,20 +467,8 @@ code = code.replace(`<!--yt2009_vids-->`, moduleHTMLs.videos)
         )
     }
 
-
-    // fallback notification
     let addNotice = false;
     let noticeText = "";
-    if(require("./config.json").fallbackMode
-    && (!req.headers.cookie
-    || (req.headers.cookie
-    && !req.headers.cookie.includes("disable_fallback")))) {
-        addNotice = true;
-        noticeText = "yt2009 was loaded in fallback mode."
-                   + " it may have happened after multiple"
-                   + " failed restarts. some features may not"
-                   + " work correctly."
-    }
 
     if(customHomepageText) {
         addNotice = true;
@@ -422,6 +497,15 @@ code = code.replace(`<!--yt2009_vids-->`, moduleHTMLs.videos)
             `<div id="error-box" class="errorBox">
                 ${noticeText}
             </div>`
+        )
+    }
+
+    if(req.headers
+    && req.headers.cookie
+    && req.headers.cookie.includes("exp_turbocharge")) {
+        code = code.replace(
+            `<!--yt2009_tc_tweaks-->`,
+            templates.turbochargeJSIncludes
         )
     }
 

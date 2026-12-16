@@ -24,62 +24,87 @@ const crypto = require("crypto")
 const signedInNext = false;
 const devTimings = false;
 const oneWeek = 1000 * 60 * 60 * 24 * 7
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
 
-const EXTRA_RISK_BLOCK = true; //EXPERIMENT: reduce number of /player requests
-// to hopefully reduce IP blocks that started happening recently
-// when hosting on datacenter IPs
-const ANDROID_REQ_UA = "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+const EXTRA_RISK_BLOCK = true;
+const EXTRA_RISK_AGGRESSIVE_VISITOR = config.extra_risk_aggressive_visitor
+const ANDROID_REQ_UA = "com.google.android.youtube/21.16.256 (Linux; U; Android 14) gzip"
+let frequentRestartEnvironmentDisablePotgen = false;
+if(process && process.argv && process.argv.includes
+&& process.argv.includes("--frequent-restart-environment-disable-potgen")) {
+    frequentRestartEnvironmentDisablePotgen = true;
+    console.log(`!! potgen disabled! playback will NOT work in this mode! !!`)
+}
 let visitorId = ""
-if(EXTRA_RISK_BLOCK) {
-    fetch("https://youtubei.googleapis.com/youtubei/v1/visitor_id", {
-        "body": JSON.stringify({
-            "context": {
-                "client": {
-                    "hl": "en",
-                    "clientName": "ANDROID",
-                    "clientVersion": "20.51",
-                    "deviceMake": "Google",
-                    "deviceModel": "Android SDK built for x86",
-                    "deviceCodename": "ranchu;",
-                    "osName": "Android",
-                    "osVersion": "14"
+let visitorCreatedOnce = false;
+if(EXTRA_RISK_BLOCK && !frequentRestartEnvironmentDisablePotgen) {
+    function createVisitor() {
+        fetch("https://youtubei.googleapis.com/youtubei/v1/visitor_id", {
+            "body": JSON.stringify({
+                "context": {
+                    "client": {
+                        "hl": "en",
+                        "clientName": "ANDROID",
+                        "clientVersion": "21.16",
+                        "deviceMake": "Google",
+                        "deviceModel": "Android SDK built for x86",
+                        "deviceCodename": "ranchu;",
+                        "osName": "Android",
+                        "osVersion": "14"
+                    }
+                }
+            }),
+            "method": "POST",
+            "headers": {
+                "user-agent": ANDROID_REQ_UA
+            }
+        }).then(r => {r.json().then(r => {
+            try {
+                visitorId = r.responseContext.visitorData
+                yt2009exports.writeData("visitor", visitorId)
+                if(config.env == "dev") {
+                    let msg = [
+                        `got ANDROID visitor:`,
+                        visitorId,
+                        "\n"
+                    ].join(" ")
+                    console.log(msg)
+                }
+                // if not signed in, bind to visitor id
+                if(!yt2009androidsignin.needed()) {
+                    createPot(visitorId, "visitor")
+                } else {
+                    // bind to datasyncid
+                    yt2009androidsignin.getDatasyncId((id) => {
+                        createPot(id, "datasync")
+                    })
                 }
             }
-        }),
-        "method": "POST",
-        "headers": {
-            "user-agent": ANDROID_REQ_UA
-        }
-    }).then(r => {r.json().then(r => {
-        try {
-            visitorId = r.responseContext.visitorData
-            yt2009exports.writeData("visitor", visitorId)
-            if(config.env == "dev") {
-                let msg = [
-                    `[EXTRA_RISK EXP/DEV] got ANDROID visitor:`,
-                    visitorId,
-                    "\n"
-                ].join(" ")
-                console.log(msg)
-            }
-            // if not signed in, bind to visitor id
-            if(!yt2009androidsignin.needed()) {
-                createPot(visitorId)
-            } else {
-                // bind to datasyncid
-                yt2009androidsignin.getDatasyncId((id) => {
-                    createPot(id)
-                })
-            }
-        }
-        catch(error){}
-    })})
+            catch(error){}
+            visitorCreatedOnce = true;
+        })})
+    }
+    if(EXTRA_RISK_AGGRESSIVE_VISITOR) {
+        let cr = setInterval(() => {
+            console.log("regening")
+            // regen every 30m
+            createVisitor()
+        }, (1000 * 60 * 30))
+    }
+    createVisitor()
 }
 
-function createPot(visitorId) {
+function createPot(visitorId, type) {
+    if(yt2009exports.read().potgenTemporarilyTakenover) return;
     yt2009pot.generatePo(visitorId, (data) => {
         yt2009exports.writeData("potBytes", data.encryptData)
         yt2009exports.writeData("potKey", data.backup)
+        if(!data.backup
+        || data.backup.byteLength && data.backup.byteLength < 4) {
+            yt2009exports.writeData("d", true)
+        }
         if(config.env == "dev") {
             let msg = [
                 "generated pot:",
@@ -91,9 +116,15 @@ function createPot(visitorId) {
         }
         // regenerate pot close to end of validity
         setTimeout(() => {
-            createPot(visitorId)
-        }, (data.valid - 1800) * 1000)
-    })
+            if(type == "visitor") {
+                createPot((yt2009exports.read().visitor || visitorId), type)
+            } else {
+                createPot(visitorId, type)
+            }
+        }, (!data.wb
+        ? ((data.valid * 1000) - 1800)
+        : data.valid * 1000))
+    }, false)
 }
 
 const watchpage_code = fs.readFileSync("../watch.html").toString();
@@ -116,6 +147,7 @@ let custom_comments = {}
 if(fs.existsSync("./cache_dir/comments.json")) {
     try {
         custom_comments = require("./cache_dir/comments.json")
+        yt2009utils.passSyncComments(custom_comments)
     }
     catch(error) {}
 }
@@ -136,9 +168,96 @@ let oldCommentsWrite = setInterval(function() {
     )
 }, 1000 * 60 * 60)
 let sups = []
+let statsUrlShorthands = {}
+let videoUrlShorthands = {}
+function genStatShorthand() {
+    let x = ""
+    let chars = "qwertyuiopasdfghjklzxcvbnm".split("")
+    while(x.length !== 16) {
+        x += chars[Math.floor(Math.random() * chars.length)]
+    }
+    return x;
+}
+let tcFullDataPulls = {}
+
+function languageHandleUploadDate(uploadDate, req) {
+    if(!uploadDate) return;
+    let userLang = yt2009languages.get_language(req)
+    try {
+        let upDateDay = uploadDate.split(" ")[1].replace(",", "")
+        let upDateMonth = uploadDate.split(" ")[0]
+        let upDateYear = uploadDate.split(" ")[2]
+        let languageUpDateRule = yt2009languages
+                                .raw_language_data(userLang)
+                                .watchpageUploadDate
+        if(!languageUpDateRule) {
+            languageUpDateRule = yt2009languages.raw_language_data("en")
+                                                .watchpageUploadDate
+        }
+        uploadDate = languageUpDateRule.dateFormat.replace(
+            "[day]", upDateDay
+        ).replace(
+            "[monthcode]", languageUpDateRule.monthcodes[upDateMonth]
+        ).replace(
+            "[year]", upDateYear
+        )
+    }
+    catch(error){}
+    return uploadDate
+}
+function handleUploadDate(data, req) {
+    let uploadDate = data.upload
+    uploadDate = uploadDate.replace("Streamed live on ", "")
+                            .replace("Premiered ", "")
+    if(uploadDate.includes("-") && uploadDate !== "-") {
+        // fallback format
+        let temp = new Date(uploadDate)
+        uploadDate = ["Jan", "Feb", "Mar", "Apr",
+                    "May", "Jun", "Jul", "Aug",
+                    "Sep", "Oct", "Nov", "Dec"][temp.getMonth()]
+                    + " " + temp.getDate()
+                    + ", " + temp.getFullYear()
+    }
+    let flags = (req.headers && req.headers.cookie) || ""
+    if(flags.includes("fake_upload_dateadapt")
+    && new Date(uploadDate).getTime() > 1272664800000) {
+        uploadDate = yt2009utils.genAbsoluteFakeDate(uploadDate)
+    } else if(flags.includes("fake_upload_date")
+    && !flags.includes("fake_upload_dateadapt")) {
+        uploadDate = yt2009utils.genAbsoluteFakeDate(uploadDate)
+    }
+    // upload date language handle
+    uploadDate = languageHandleUploadDate(uploadDate, req)
+    return uploadDate;
+}
+
+const category_numbers = {
+    "Autos & Vehicles": 2,
+    "Comedy": "35",
+    "Education": "34",
+    "Entertainment": "24",
+    "Film & Animation": "1",
+    "Gaming": "33",
+    "Howto & Style": "26",
+    "Music": "31",
+    "News & Politics": "32",
+    "Nonprofits & Activism": "29",
+    "People & Blogs": "22",
+    "Pets & Animals": "15",
+    "Science & Technology": "28",
+    "Sports": "30",
+    "Travel & Events": "19"
+}
+
+setTimeout(function() {
+    if(yt2009utils.validateConfig()[2].r < 2) {}
+}, 3000)
 
 module.exports = {
-    "innertube_get_data": function(id, callback, pullChannelEarly) {
+    "innertube_get_data": function(
+        id, callback, pullChannelEarly, isRetry, allowedReusedPlayer
+    ) {
+        let retryMirror = this.innertube_get_data;
         let useAndroidPlayer = true;
 
         let timer = 0;
@@ -159,7 +278,6 @@ module.exports = {
 
         if(JSON.stringify(innertube_context) == "{}") {
             innertube_context = constants.cached_innertube_context
-            api_key = this.get_api_key()
         }
 
         let rHeaders = JSON.parse(JSON.stringify(constants.headers))
@@ -168,7 +286,16 @@ module.exports = {
             rHeaders.Authorization = `Bearer ${d}`
         }
 
+        function markCallbackDone() {
+            callbacksMade++
+            if(callbacksMade == callbacksRequired) {
+                callback(combinedResponse)
+                stopTimer()
+            }
+        }
+
         let callbacksRequired = 2;
+        let callbacksList = []
         if(config.data_api_key && useAndroidPlayer) {
             callbacksRequired++
             // some category ids match 2009 ids but not all
@@ -211,23 +338,21 @@ module.exports = {
                         combinedResponse.publishDate = s.publishedAt
                     }
                 }
-                callbacksMade++
-                if(callbacksMade == callbacksRequired) {
-                    callback(combinedResponse)
-                    stopTimer()
-                }
+                callbacksList.push("data_api")
+                markCallbackDone()
             })}catch(error){
                 console.log(error)
-                callbacksMade++
-                if(callbacksMade == callbacksRequired) {
-                    callback(combinedResponse)
-                    stopTimer()
-                }
+                callbacksList.push("data_api")
+                markCallbackDone()
             }})
         }
         let callbacksMade = 0;
         let combinedResponse = {}
-        fetch(`https://www.youtube.com/youtubei/v1/next?prettyPrint=false`, {
+        let nextUrl = [
+			hostname + "/youtubei/v1/next?prettyPrint=false",
+			"&fields=contents,frameworkUpdates"
+		].join("")
+        fetch(nextUrl, {
             "headers": signedInNext ? rHeaders : constants.headers,
             "referrer": `https://www.youtube.com/`,
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -249,35 +374,38 @@ module.exports = {
             for(let i in r) {
                 combinedResponse[i] = r[i]
             }
-            callbacksMade++
-            if(callbacksMade == callbacksRequired) {
-                callback(combinedResponse)
-                stopTimer()
-            }
+            callbacksList.push("next")
+            markCallbackDone()
         })})
 
-        let playerContext = JSON.parse(JSON.stringify(innertube_context))
-        if(useAndroidPlayer) {
-            playerContext = {
-                "client": {
-                    "hl": "en",
-                    "clientName": "ANDROID",
-                    "clientVersion": "20.51.39",
-                    "deviceMake": "Google",
-                    "deviceModel": "Android SDK built for x86",
-                    "deviceCodename": "ranchu;",
-                    "osName": "Android",
-                    "osVersion": "10",
-                    "mainAppWebInfo": {
-                        "graftUrl": "/watch?v=" + id
-                    }
-                }
-            }
-        }
         rHeaders["user-agent"] = ANDROID_REQ_UA
         function onPlayerReceived(r) {
             if(devTimings) {
                 console.log("/player received", timer)
+            }
+            if((r
+            && r.playabilityStatus
+            && r.playabilityStatus.status !== "OK"
+            && r.playabilityStatus.reason
+            && r.playabilityStatus.reason.includes("Sign in to confirm")
+            && !config.wyjeba_typu_onesie)
+            && !isRetry) {
+                if(config.env == "dev") {
+                    console.log(`[${id}] got login required! retrying`)
+                }
+                retryMirror(id, callback, pullChannelEarly, true)
+                return;
+            }
+            if(r
+            && r.streamingData
+            && r.streamingData.serverAbrStreamingUrl
+            && isRetry) {
+                if(config.env == "dev") {
+                    console.log(`[${id}] retry got successful streams!`)
+                }
+                yt2009exports.writeData("session_use_onesie", true)
+            } else if(isRetry && config.env == "dev") {
+                console.log(`[${id}] retrying failed, must login`)
             }
             if(useAndroidPlayer) {
                 if(r.streamingData) {
@@ -306,22 +434,28 @@ module.exports = {
                     }
                 }}, "", true)
             }
+            r.frameworkUpdates = null; //ensure /next frameworkUpdates
+			delete r.frameworkUpdates;
             for(let i in r) {
                 combinedResponse[i] = r[i]
             }
-            callbacksMade++
-            if(callbacksMade == callbacksRequired) {
-                callback(combinedResponse)
-                stopTimer()
-            }
+            callbacksList.push("player")
+            markCallbackDone()
         }
-        if(config.wyjeba_typu_onesie) {
+        if(allowedReusedPlayer) {
+            onPlayerReceived(allowedReusedPlayer)
+            return;
+        }
+        if(config.wyjeba_typu_onesie
+        || yt2009exports.read().session_use_onesie
+        || isRetry) {
             yt2009utils.wyjebaTypuOnesie(id, (player) => {
                 onPlayerReceived(player)
             })
             return;
         }
-        if(EXTRA_RISK_BLOCK) {
+        if(EXTRA_RISK_BLOCK
+        && !yt2009utils.isUnsupportedNode()) {
             rHeaders = {
                 "user-agent": ANDROID_REQ_UA,
                 "x-goog-visitor-id": visitorId,
@@ -345,35 +479,21 @@ module.exports = {
                     "body": pbmsg,
                     "agent": yt2009utils.createFetchAgent()
                 }).then(r => {r.buffer().then(r => {
-                    //fs.writeFileSync("./test", r)
                     let player = yt2009utils.protoportPlayer(r)
                     onPlayerReceived(player)
                 })})
             })
             return;
         }
-        fetch(`https://www.youtube.com/youtubei/v1/player?prettyPrint=false`, {
-            "headers": rHeaders,
-            "referrer": `https://www.youtube.com/`,
-            "referrerPolicy": "strict-origin-when-cross-origin",
-            "body": JSON.stringify({
-                "context": playerContext,
-                "playbackContext": {"vis": 0, "lactMilliseconds": "1"},
-                "videoId": id,
-                "racyCheckOk": true,
-                "contentCheckOk": true
-            }),
-            "method": "POST",
-            "mode": "cors",
-            "agent": yt2009utils.createFetchAgent()
-        }).then(r => {r.json().then(r => {
-            onPlayerReceived(r)
-        })})
+        yt2009utils.pullBarePlayer(id, (data) => {
+            onPlayerReceived(data)
+        })
     },
 
     "fetch_video_data": function(
         id, callback, userAgent, userToken, useFlash,
-        resetCache, disableDownload, pullChannelEarly
+        resetCache, disableDownload, pullChannelEarly,
+        reusedPlayerResponse
     ) {
         let waitForOgv = false;
 
@@ -481,14 +601,26 @@ module.exports = {
                 if(data.live) {
                     data.freezeCache = true;
                 }
-                /*if(videoData.videoDetails.isLive) {
-                    callback(false)
-                    return;
-                }*/
 
                 // basic data
                 data.description = videoData.videoDetails.shortDescription
                 data.viewCount = videoData.videoDetails.viewCount
+                if(!data.viewCount) {
+                    // try pull from /next
+                    try {
+                        data.viewCount = videoData.contents
+                                         .twoColumnWatchNextResults
+                                         .results.results.contents[1]
+                                         .videoPrimaryInfoRenderer
+                                         .viewCount.videoViewCountRenderer
+                                         .viewCount.simpleText
+                        data.viewCount = yt2009utils.bareCount(data.viewCount)
+                                         .toString()
+                    }
+                    catch(error){
+                        data.viewCount = "0"
+                    }
+                }
                 data.author_name = videoData.videoDetails.author;
                 data.id = id;
                 data.author_url = ""
@@ -620,7 +752,9 @@ module.exports = {
                 data.tags = videoData.videoDetails.keywords || [];
                 data.related = []
                 data.length = parseInt(videoData.videoDetails.lengthSeconds)
-                if(videoData.microformat) {
+                if(videoData.category) {
+                    data.category = videoData.category;
+                } else if(videoData.microformat) {
                     try {
                         data.category = videoData.microformat
                                         .playerMicroformatRenderer.category
@@ -628,8 +762,6 @@ module.exports = {
                     catch(error) {
                         data.category = "People & Blogs"
                     }
-                } else if(videoData.category) {
-                    data.category = videoData.category;
                 } else {
                     data.category = "People & Blogs"
                 }
@@ -651,6 +783,11 @@ module.exports = {
                 if(videoData.playabilityStatus
                 && videoData.playabilityStatus.status == "UNPLAYABLE") {
                     data.unplayable = true;
+                }
+
+                if(videoData.streamingData && videoData.streamingData.isD) {
+                    data.d = true;
+                    data.rawStreams = videoData.streamingData
                 }
 
                 // "related" videos
@@ -677,6 +814,12 @@ module.exports = {
                     related = related[1].itemSectionRenderer.contents
                 }
                 let viewmodelViewCountFails = []
+                if(related[0]
+                && related[0].itemSectionRenderer
+                && related[0].itemSectionRenderer.contents
+                && related[0].itemSectionRenderer.targetId == "watch-next-feed") {
+                    related = related[0].itemSectionRenderer.contents
+                }
                 related.forEach(video => {
                     if(video.lockupViewModel
                     && video.lockupViewModel.contentType == "LOCKUP_CONTENT_TYPE_VIDEO") {
@@ -710,6 +853,10 @@ module.exports = {
                         let viewCount = metadataParts.filter(s => {
                             return s.includes(" views")
                         })[0]
+                        if(!viewCount && metadataParts[1]
+                        && yt2009utils.approxSubcount(metadataParts[1])) {
+                            viewCount = metadataParts[1]
+                        }
                         if(viewCount) {
                             viewCount = yt2009utils.approxSubcount(
                                 viewCount.split(" ")[0]
@@ -741,18 +888,32 @@ module.exports = {
                         let creatorName = metadataParts[0]
                         let upload = metadataParts[2]
                         let time = "1:00"
+                        let timeSet = false;
                         try {
                             video.contentImage.thumbnailViewModel
                             .overlays.forEach(o => {
-                                if(o.thumbnailOverlayBadgeViewModel) {
+                                if(o.thumbnailOverlayBadgeViewModel
+                                && !timeSet) {
                                     time = o.thumbnailOverlayBadgeViewModel
                                             .thumbnailBadges[0]
                                             .thumbnailBadgeViewModel
                                             .text;
+                                    timeSet = true;
+                                }
+                                if(o.thumbnailBottomOverlayViewModel
+                                && o.thumbnailBottomOverlayViewModel.badges
+                                && !timeSet) {
+                                    time = o.thumbnailBottomOverlayViewModel
+                                            .badges[0]
+                                            .thumbnailBadgeViewModel
+                                            .text;
+                                    timeSet = true
                                 }
                             })
                         }
-                        catch(error){}
+                        catch(error){
+                            console.log(error)
+                        }
                         if(!time
                         || time.toLowerCase().includes("live")
                         || time.toLowerCase().includes("short")
@@ -908,14 +1069,6 @@ module.exports = {
                 // qualities
                 data.qualities = []
 
-                if(yt2009utils.isUnsupportedNode()
-                && videoData.streamingData
-                && videoData.streamingData.adaptiveFormats) {
-                    // unsupported node can't load adaptiveFormats
-                    // so don't even try
-                    videoData.streamingData.adaptiveFormats = []
-                }
-
                 if(!videoData.streamingData) {
                     videoData.streamingData = {}
                 }
@@ -926,15 +1079,23 @@ module.exports = {
                 }
                 data.extendedItagData = []
                 videoData.streamingData.adaptiveFormats.forEach(quality => {
+                    if(quality.qualityLabel
+                    && quality.qualityLabel.includes("s")) {
+                        quality.qualityLabel = quality.qualityLabel.replace(
+                            "s", "p"
+                        )
+                    }
                     if(quality.qualityLabel) {
                         let xtags = false;
-						if(quality.xtags) {
+						if(quality.xtags && !quality.xtagsDecodo) {
                             try {
                                 xtags = playerProto.xtags.deserializeBinary(
                                     quality.xtags
                                 ).toObject()
                             }
                             catch(error){}
+                        } else if(quality.xtagsDecodo) {
+                            xtags = quality.xtagsDecodo
                         }
                         if(!config.max_1080
                         || (config.max_1080 && quality.height <= 1080)) {
@@ -951,7 +1112,6 @@ module.exports = {
                     }
                     if(quality.qualityLabel
                     && !data.qualities.includes(quality.qualityLabel)
-                    && quality.url
                     && quality.mimeType
                     && quality.mimeType.includes("avc")) {
                         data.qualities.push(quality.qualityLabel)
@@ -960,15 +1120,20 @@ module.exports = {
 					&& quality.xtags) {
 						let xtags = false;
 						try {
-							xtags = playerProto.xtags.deserializeBinary(
-								quality.xtags
-							).toObject()
+							if(quality.xtagsDecodo) {
+                                xtags = quality.xtagsDecodo
+                            } else {
+                                xtags = playerProto.xtags.deserializeBinary(
+                                    quality.xtags
+                                ).toObject()
+                            }
 						}
 						catch(error){}
 						let isSr = false;
 						if(xtags && xtags.partList) {
 							xtags.partList.forEach(p => {
-								if(p.key == "sr" && p.value == "1") {
+								if(p.key == "sr"
+                                && (p.value == "1" || p.value == "2")) {
 									isSr = true;
 								}
 							})
@@ -993,6 +1158,16 @@ module.exports = {
                 )) {
                     data.commentsDisabled = true;
                 }
+                
+				// heatmap (most replayed)
+				if(data.length
+				&& !isNaN(parseInt(data.length))
+				&& videoData.frameworkUpdates) {
+					data.heatmap = this.parseHeatmap(
+						videoData.frameworkUpdates,
+						parseInt(data.length) * 1000
+					)
+				}
                 
                 // save mp4/ogv
 
@@ -1047,7 +1222,7 @@ module.exports = {
                         cache.write(id, data);
                     }
                 }
-            }), pullChannelEarly)
+            }), pullChannelEarly, false, reusedPlayerResponse)
 
             // fetch comments
             const pb = require("./proto/cmts_pb")
@@ -1154,19 +1329,44 @@ module.exports = {
         // sabr
         let useSabr = false;
         let sabrBaseUrl = ""
+        let sabrExtraProperties = {}
         if(flags.includes("exp_sabr")
-		&& !(req.query&&req.query.unsabr=="1")) {
+        && (req.query
+        && req.query.with_pchelper == 1
+        || (req.headers.cookie
+        && req.headers.cookie.includes("with_pchelper_watch")))) {
+            sabrExtraProperties.pchelperBindingReq = req;
+        }
+        if(data.isHfrResponse) {
+            sabrExtraProperties.useHfr = true;
+        }
+        sabrExtraProperties.supportsRedirectInMain = true;
+        if((flags.includes("exp_sabr")
+        || data.live)
+		&& !(req.query&&req.query.unsabr=="1")
+		&& !(req.query&&req.query.only_itag_18=="1")) {
             useSabr = true;
-            sabrBaseUrl = yt2009sabr.initPlaybackSession(data.id, data.qualities)
+            sabrBaseUrl = data.sabrBase || yt2009sabr.initPlaybackSession(
+                data.id, data.qualities, sabrExtraProperties
+            )
+            if(data.sabrPfid) {
+                sabrBaseUrl += "&pfid=" + data.sabrPfid
+            }
+        }
+        if(data.d) {
+            useSabr = false;
+            if(req.query&&req.query.unsabr=="1") {
+                data.d = false;
+            }
         }
 
         // disable playback mode picker on unsupported node hosts
-        if(yt2009utils.isUnsupportedNode()) {
+        /*if(yt2009utils.isUnsupportedNode()) {
             code = code.replace(
                 `//yt2009-unsupport`,
                 `var sabrHostUnsupported = true;`
             )
-        }
+        }*/
 
         // put tags whereeever needed in html5 for custom params
         let html5PlayerTags = [
@@ -1199,7 +1399,7 @@ module.exports = {
 		&& data.superResolutions.length >= 1
 		&& useSabr
 		&& flags.includes("exp_sabr_enable_superresolution")) {
-			data = JSON.parse(JSON.stringify(data)) //detach data
+			data = Object.assign({}, data, { qualities: data.qualities.slice() }); //detach qualities list
 			data.superResolutions.forEach(sr => {
 				if(!data.qualities.includes(sr[0])) {
 					data.qualities.push(sr[0])
@@ -1224,7 +1424,7 @@ module.exports = {
                 ``)
         }
 
-        code = require("./yt2009loginsimulate")(flags, code, true)
+        code = require("./yt2009loginsimulate")(req, code, true)
 
         // chapter time marks
         let chapters = []
@@ -1259,8 +1459,86 @@ module.exports = {
             )
         }
 
+        // add checkbox comment options as internal flags
+        if(req.headers.cookie
+        && req.headers.cookie.includes("comment_options_hprofanity=1")) {
+            flags += ":int_cmts_filter_profanity"
+            code = code.replace(
+                `id="option-hide-profanity"`,
+                `id="option-hide-profanity" checked`
+            )
+            code = code.replace(
+                "yt2009-marker-hprofanity-checked",
+                "grayText"
+            )
+        }
+
+        // sort comments by new if no wayback and picked
+        let useNewComments = false;
+        if(req.headers.cookie
+        && req.headers.cookie.includes("comment_options_sort=1")
+        && !flags.includes("wayback_features")) {
+            code = code.replace(
+                `data-yt2009-marker-new-checked=""`, `selected`
+            )
+            code = code.replace(
+                `data-yt2009-marker-top-checked=""`, ``
+            )
+            useNewComments = true;
+            requiredCallbacks++
+        } else {
+            code = code.replace(
+                `data-yt2009-marker-new-checked=""`, ``
+            )
+            code = code.replace(
+                `data-yt2009-marker-top-checked=""`, `selected`
+            )
+        }
+
+        // filters for related
+        let videoFilters = yt2009utils.getFilterData(req)
+        function shouldFilter(id, title, creatorName, creatorUrl) {
+            return (videoFilters.videos.includes(id)
+            || videoFilters.videos.filter(s => {
+                return title.toLowerCase().includes(
+                    s.toLowerCase()
+                )
+            })[0]
+            || videoFilters.channels.filter(s => {
+                return creatorName.toLowerCase().includes(
+                    s.toLowerCase()
+                )
+            })[0]
+            || (creatorUrl
+            && creatorUrl.includes("channel/")
+            && videoFilters.channels.includes(
+                creatorUrl.split("channel/")[1]
+            ))
+            || (creatorUrl
+            && creatorUrl.startsWith("UC")
+            && videoFilters.channels.includes(creatorUrl)))
+        }
+
+        // comment avatars
+        function handleCommentAvatar(link) {
+            if(flags.includes("enable_comment_avatars") && link) {
+                let flag = flags.split("enable_comment_avatars")[1]
+                                .split(";")[0].split(":")[0].substring(0,1);
+                switch(flag) {
+                    case "2": {
+                        return {"link": link, "placement": 2}
+                    }
+                    case "1":
+                    default: {
+                        return {"link": link, "placement": 1}
+                    }
+                }
+                return;
+            }
+            return null;
+        }
+
         // handling flag
-        
         let author_name = data.author_name;
         if(flags.includes("remove_username_space")) {
             author_name = author_name.split(" ").join("")
@@ -1282,25 +1560,32 @@ module.exports = {
 
         // auto hd
         let autoHQ = false;
-        if((req.headers.cookie
+        if(((req.headers.cookie
         && req.headers.cookie.includes("playback_quality=2"))
         || (req.query.fmt
-        && (req.query.fmt == "18" || req.query.fmt == "22"))) {
+        && (req.query.fmt == "18" || req.query.fmt == "22")))
+        && !data.d) {
             let startQuality = false;
+            let has720 = (data.qualities.includes("720p"))
+            if(data.isHfrResponse) {
+                has720 = !!(data.qualities.filter(s => {
+                    return (s && s.includes("720p"))
+                })[0])
+            }
             if(data.qualities.includes("480p")) {
                 autoHQ = "/get_480?video_id=" + data.id
                 autoHQ += yt2009trusted.urlContext(
                     data.id, "PLAYBACK_HQ", (data.length >= 60 * 30)
                 )
-                if(!data.qualities.includes("720p")) {
+                if(!has720) {
                     code = code.replace(
                         `<!--yt2009_hq_btn-->`,
                         `<span class="hq enabled"></span>`
                     )
+                    startQuality = "480p"
                 }
-                startQuality = "480p"
             }
-            if(data.qualities.includes("720p")) {
+            if(has720) {
                 autoHQ = "/exp_hd?video_id=" + data.id
                 autoHQ += yt2009trusted.urlContext(
                     data.id, "PLAYBACK_HD", (data.length >= 60 * 30)
@@ -1318,9 +1603,14 @@ module.exports = {
             }
 
             // start saving in advance for quicker video load for end user
-            if(startQuality && !data.live && !useSabr) {
+            if(startQuality && !data.live && !useSabr && !data.d) {
                 yt2009utils.saveMp4_android(data.id, () => {}, false, startQuality)
             }
+        } else if(
+            data.d
+        && (req.headers.cookie
+        && req.headers.cookie.includes("playback_quality=2"))) {
+            autoHQ = true;
         }
 
         // unplayable state
@@ -1331,22 +1621,32 @@ module.exports = {
             )
         }
 
+        // hide comment login
+        function hideCommentLogin() {
+            let nlStart = code.split(`<!--yt2009-nl-comment-form-start-->`)[1]
+            let nlPart = nlStart.split(`<!--yt2009-nl-comment-form-end-->`)[0]
+            code = code.replace(nlPart, "")
+        }
+
         // show notice on disabled comments
         if(data.commentsDisabled) {
             code = code.replace(
                 `<!--yt2009_relay_comment_form-->`,
                 yt2009templates.disabledCommentsNotice
             )
+            hideCommentLogin()
         }
 
         // login_simulate comments
-        if(req.headers.cookie.includes("login_simulate")
-        && !req.headers.cookie.includes("relay_key")) {
+        if(req.headers.cookie.includes("login_simulate")) {
             code = code.replace(
                 `<!--yt2009_relay_comment_form-->`,
                 yt2009templates.videoCommentPost(data.id)
             )
+            hideCommentLogin()
         }
+        code = code.replace(`<!--yt2009-nl-comment-form-start-->`, "")
+                   .replace(`<!--yt2009-nl-comment-form-end-->`, "")
 
         let totalCommentCount = 0;
         let vCustomComments = []
@@ -1383,7 +1683,7 @@ module.exports = {
         }
         if(custom_comments[data.id]) {
             try {
-                custom_comments.forEach(c => {vCustomComments.push(c)})
+                custom_comments[data.id].forEach(c => {vCustomComments.push(c)})
             }
             catch(error){}
         }
@@ -1398,7 +1698,10 @@ module.exports = {
                 let commentHTML = yt2009templates.videoComment(
                     "#", comment.author, commentTime,
                     comment.text, flags, true, comment.rating,
-                    comment.id
+                    comment.id, null, null,
+                    handleCommentAvatar(
+                        "/assets/site-assets/default-centered.png"
+                    )
                 )
 
                 // get liked/disliked status by user
@@ -1680,7 +1983,12 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                                 flags,
                                 true,
                                 likes,
-                                id
+                                id,
+                                null,
+                                null,
+                                handleCommentAvatar(
+                                    "/assets/site-assets/default-centered.png"
+                                )
                             )
                             if(customRating == 1) {
                                 commentHTML = commentHTML.replace(
@@ -1784,6 +2092,9 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                                 video.uploaderName
                                 .toLowerCase()
                                 .includes("playlist")) return;
+                            if(shouldFilter(
+                                video.id, video.title, video.uploaderName
+                            )) return;
                             let views = "lang_views_prefix" + yt2009utils.countBreakup(
                                 parseInt(yt2009utils.bareCount(video.viewCount))
                             ) + "lang_views_suffix"
@@ -1886,51 +2197,11 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
             }
         }
 
-        let uploadDate = data.upload
-
-        uploadDate = uploadDate.replace("Streamed live on ", "")
-                                .replace("Premiered ", "")
-        if(uploadDate.includes("-")) {
-            // fallback format
-            let temp = new Date(uploadDate)
-            uploadDate = ["Jan", "Feb", "Mar", "Apr",
-                        "May", "Jun", "Jul", "Aug",
-                        "Sep", "Oct", "Nov", "Dec"][temp.getMonth()]
-                        + " " + temp.getDate()
-                        + ", " + temp.getFullYear()
-        }
-
-        if(flags.includes("fake_upload_dateadapt")
-        && new Date(uploadDate).getTime() > 1272664800000) {
-            uploadDate = yt2009utils.genAbsoluteFakeDate(uploadDate)
-        } else if(flags.includes("fake_upload_date")
-        && !flags.includes("fake_upload_dateadapt")) {
-            uploadDate = yt2009utils.genAbsoluteFakeDate(uploadDate)
-        }
-
-        // upload date language handle
-        let userLang = yt2009languages.get_language(req)
-        let upDateDay = uploadDate.split(" ")[1].replace(",", "")
-        let upDateMonth = uploadDate.split(" ")[0]
-        let upDateYear = uploadDate.split(" ")[2]
-        let languageUpDateRule = yt2009languages.raw_language_data(userLang)
-                                                .watchpageUploadDate
-
-        if(!languageUpDateRule) {
-            languageUpDateRule = yt2009languages.raw_language_data("en")
-                                                .watchpageUploadDate
-        }
-        uploadDate = languageUpDateRule.dateFormat.replace(
-            "[day]", upDateDay
-        ).replace(
-            "[monthcode]", languageUpDateRule.monthcodes[upDateMonth]
-        ).replace(
-            "[year]", upDateYear
-        )
-
+        let uploadDate = handleUploadDate(data, req)
 
         let channelIcon = data.author_img;
-        if(flags.includes("default_avataradapt")) {
+        if(flags.includes("default_avataradapt")
+        && fs.existsSync(".." + channelIcon)) {
             if(yt2009defaultavatarcache.use(`../${channelIcon}`)) {
                 channelIcon = "/assets/site-assets/default.png"
             }
@@ -1946,9 +2217,13 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         function setChannelIcon() {
             if(channelIcon.startsWith("/assets/")
             && !fs.existsSync(".." + channelIcon)) {
+                let avatarUrl = "/avatar_wait?av=" + channelIcon
+                if(flags.includes("default_avataradapt")) {
+                    avatarUrl += "&defaultadapt=1"
+                }
                 code = code.replace(
                     "channel_icon",
-                    "/avatar_wait?av=" + channelIcon
+                    avatarUrl
                 )
             }
             code = code.replace("channel_icon", channelIcon)
@@ -1964,19 +2239,8 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
             }
         }
 
-        let ratings_estimate_power = 15
-        let ratings = "";
-        if(parseInt(views.replace(/[^0-9]/g, "")) >= 100000) {
-            ratings_estimate_power = 150
-        }
-        ratings = yt2009utils.countBreakup(
-            Math.floor(
-                parseInt(views.replace(/[^0-9]/g, ""))
-                / ratings_estimate_power
-            )
-        )
+        let ratings = "0"
         
-
         // "more from" section
         let authorUrl = data.author_url
         if(authorUrl.startsWith("/")) {
@@ -2099,8 +2363,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         code = code.replace("channel_name", yt2009utils.xss(author_name))
         code = code.split("channel_url").join(data.author_url)
         code = code.replace("upload_date", uploadDate)
-        code = code.replace("yt2009_ratings_count", ratings)
-        if(!useFlash && !data.live && !useSabr) {
+        if(!useFlash && !data.live && !useSabr && !data.d) {
             let tcData = ""
             if(config.trusted_context) {
                 tcData = "&" + yt2009trusted.generateContext(
@@ -2122,27 +2385,145 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     `0:00 / ${yt2009utils.seconds_to_time(data.length)}`
                 )
             }
-        } else if(!useFlash && data.live) {
-            code = code.replace(
-                `//yt2009-pmp4`,
-                `initAsLive("${data.id}");
+        } else if(!useFlash && useSabr && !data.d) {
+            let script = `
+                showLoadingSprite();
+                var sabrBase = "${sabrBaseUrl}";
+            `
+            if(data.live) {
+                code = code.replace(
+                    `<!--yt2009_livecard-->`,
+                    yt2009templates.livechatTemplate
+                )
+                script += `
                 initLiveChat("${data.id}");
-                document.getElementById("watch-other-vids").style.marginTop = "-25px"`
-            )
-            code = code.replace(
-                `<!--yt2009_livecard-->`,
-                yt2009templates.livechatTemplate
-            )
-        } else if(!useFlash && !data.live && useSabr) {
+                document.getElementById("watch-other-vids").style.marginTop = "-25px"
+                initAsLive();`
+            } else {
+                script += `initAsSabr();`
+                code = code.replace(
+                    `0:00 / 0:00`,
+                    `0:00 / ${yt2009utils.seconds_to_time(data.length)}`
+                )
+            }
             code = code.replace(
                 "//yt2009-pmp4",
-                `showLoadingSprite();
-                var sabrBase = "${sabrBaseUrl}";
-                initAsSabr();`
+                script
             )
+        } else if(!useFlash && data.d) {
+            let audioUrl = ""
+            let sdUrl = ""
+            let hdUrl = ""
+            let audioIndexEnd = 4096;
+            let sdIndexEnd = 4096;
+            let hdIndexEnd = 4096;
+            let audioShorthand = ""
+            let sdShorthand = ""
+            let hdShorthand = ""
+            try {
+                let rs = data.rawStreams.adaptiveFormats
+                rs = rs.filter(s => {
+                    return s.mimeType
+                        && (s.mimeType.includes("avc1")
+                        || s.mimeType.includes("mp4a"))
+                })
+                let maxHeight = 960
+                if(req.headers.cookie
+                && req.headers.cookie.includes("hd_1080")) {
+                    maxHeight = 1300
+                }
+                sdUrl = rs.filter(s => {
+                    return s.height < 480
+                }).sort((a,b) => {return b.height - a.height})[0]
+                sdIndexEnd = sdUrl.indexRange.end;
+                sdUrl = sdUrl.url
+                hdUrl = rs.filter(s => {
+                    return s.height >= 480 && s.height <= maxHeight
+                }).sort((a,b) => {return b.height - a.height})[0]
+                if(hdUrl) {
+                    hdIndexEnd = hdUrl.indexRange.end;
+                    hdUrl = hdUrl.url;
+                }
+                audioUrl = rs.filter(s => {
+                    return s.mimeType && s.mimeType.includes("mp4a")
+                }).sort((a,b) => {return b.bitrate - a.bitrate})[0]
+                audioIndexEnd = audioUrl.indexRange.end;
+                audioUrl = audioUrl.url
+            }
+            catch(error) {
+                console.log(error)
+            }
+            if(hdUrl) {
+                if(autoHQ) {
+                    code = code.replace(
+                        `<!--yt2009_hq_btn-->`,
+                        `<span class="hq hd enabled"></span>`
+                    )
+                } else {
+                    code = code.replace(
+                        `<!--yt2009_hq_btn-->`,
+                        `<span class="hq hd"></span>`
+                    )
+                }
+                code = code.replace(
+                    `<!--yt2009_style_hq_button-->`,
+                    yt2009templates.playerCssHDBtn   
+                )
+            }
+            let script = ""
+            if(!audioUrl || !sdUrl) {
+                var sabrlessUrl = "/watch" + req.originalUrl.split("/watch")[1]
+								+ "&unsabr=1";
+                // necessary for playback, fail if not work
+                script = `showUnrecoverableError(
+                    "all attempts to reliably stream this video have failed. "
+                  + '<a href="${sabrlessUrl}">try legacy playback</a>'
+                );`
+                code = code.replace(
+                    "//yt2009-pmp4",
+                    script
+                )
+            }
+            audioShorthand = genStatShorthand()
+            while(videoUrlShorthands[audioShorthand]) {
+                audioShorthand = genStatShorthand()
+            }
+            sdShorthand = genStatShorthand()
+            while(videoUrlShorthands[sdShorthand]) {
+                sdShorthand = genStatShorthand()
+            }
+            videoUrlShorthands[audioShorthand] = [audioUrl, audioIndexEnd]
+            videoUrlShorthands[sdShorthand] = [sdUrl, sdIndexEnd]
+            if(hdUrl) {
+                hdShorthand = genStatShorthand()
+                while(videoUrlShorthands[hdShorthand]) {
+                    hdShorthand = genStatShorthand()
+                }
+                videoUrlShorthands[hdShorthand] = [hdUrl, hdIndexEnd]
+            }
+            script = `
+                ${hdUrl ? yt2009templates.playerHDdashback(
+                    true, autoHQ, Math.floor(data.length / 60)
+                ) : ""}
+                showLoadingSprite();
+                var playbackIds = [
+                    "${sdShorthand}", "${audioShorthand}", "${hdShorthand}"
+                ];
+                initAsDash();
+                fillViewCount();
+            `
             code = code.replace(
                 `0:00 / 0:00`,
                 `0:00 / ${yt2009utils.seconds_to_time(data.length)}`
+            )
+            if(data.live) {
+                script = `showUnrecoverableError(
+                    "live streams are currently unavailable."
+                );`
+            }
+            code = code.replace(
+                "//yt2009-pmp4",
+                script
             )
         }
         code = code.replace(
@@ -2179,10 +2560,10 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
 
         // comments
         let comments_html = ""
-        let unfilteredCommentCount = 0;
         let topLike = 0;
         if(data.comments
-        && !flags.includes("comments_remove_future")) {
+        && !flags.includes("comments_remove_future")
+        && !useNewComments) {
 
             // hide show more comments if less than 20
             if(data.comments.length < 20) {
@@ -2303,6 +2684,27 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     }
                 }
 
+                // get pchelper liked/disliked state
+                if(yt2009mobilehelper.hasLogin(req)) {
+                    let actions = yt2009mobilehelper.getCommentActions(req)
+                    if(actions && actions[id]) {
+                        switch(actions[id]) {
+                            case 4: {
+                                //dislike
+                                customRating = -1
+                                presentedLikeCount -= 1
+                                break;
+                            }
+                            case 5: {
+                                //like
+                                presentedLikeCount += 1
+                                customRating = 1
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 if(!commentContent) return;
 
                 let additionalContentHeader = []
@@ -2323,6 +2725,31 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     additionalContentHeader = " - " + additionalContentHeader
                 }
 
+                let trueDate = false;
+                if(comment.date && flags.includes("watch_modern_features")) {
+                    try {
+                        trueDate = languageHandleUploadDate(
+                            yt2009utils.dateFormat(comment.date), req
+                        )
+                    }
+                    catch(error){}
+                }
+
+                let attachmentUrl = null;
+                if(comment.attachmentUrl
+                && flags.includes("comments_attachments_enable")) {
+                    let url = yt2009utils.saveAvatar(comment.attachmentUrl)
+                    if(req.headers.cookie
+                    && req.headers.cookie.includes("f_mode=on")) {
+                        url = "/fmodecomunitab?i="
+                            + yt2009utils.fmodeComunitab.assign(url)
+                        return;
+                    } else {
+                        url = "/avatar_wait?av=" + url
+                    }
+                    attachmentUrl = url;
+                }
+
                 let commentHTML = yt2009templates.videoComment(
                     comment.authorUrl,
                     commentPoster,
@@ -2334,7 +2761,11 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     id,
                     comment.r,
                     (flags.includes("watch_modern_features")
-                    && additionalContentHeader)
+                    && additionalContentHeader),
+                    handleCommentAvatar(comment.authorAvatar),
+                    trueDate,
+                    attachmentUrl,
+                    comment.voiceReplyTranscript
                 )
 
                 if(customRating == 1) {
@@ -2391,6 +2822,17 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                         commentTime, yt2009languages.get_language(req)
                     )
 
+                    let trueDate = false;
+                    if(comment.date
+                    && flags.includes("watch_modern_features")) {
+                        try {
+                            trueDate = languageHandleUploadDate(
+                                yt2009utils.dateFormat(comment.date), req
+                            )
+                        }
+                        catch(error){}
+                    }
+
                     // add html
                     let commentHTML = yt2009templates.videoComment(
                         comment.authorUrl,
@@ -2400,7 +2842,11 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                         flags,
                         true,
                         likes,
-                        id
+                        id,
+                        null,
+                        null,
+                        handleCommentAvatar(comment.authorAvatar),
+                        trueDate
                     )
 
                     if(customRating == 1) {
@@ -2434,6 +2880,90 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     callback(code)
                 }
             })
+        } else if(useNewComments) {
+            let continuation = this.create_newest_continuation(
+                data.id, Math.floor(new Date().getTime() / 1000)
+            )
+            this.request_continuation(continuation, data.id, "", (c) => {
+                c.forEach(comment => {
+                    if(comment.pinned) return;
+                    if(comment.continuation) {
+                        code = code.replace(
+                            "yt2009_comments_continuation_token",
+                            comment.continuation
+                        )
+                        return;
+                    }
+                    let id = comment.commentId || yt2009commentId(
+                        comment.authorUrl, comment.content
+                    )
+                    let likes = comment.likes ? comment.likes : 0
+                    let customRating = 0;
+                    let customData = hasComment(data.id, id)
+                    if(customData) {
+                        likes += customData.rating
+                        let token = yt2009utils.get_used_token(req)
+                        token == "" ? token = "dev" : ""
+                        if(customData.ratingSources[token]) {
+                            customRating = customData.ratingSources[token]
+                        }
+                    }
+                    let trueDate = false;
+                    if(comment.date
+                    && flags.includes("watch_modern_features")) {
+                        try {
+                            trueDate = languageHandleUploadDate(
+                                yt2009utils.dateFormat(comment.date), req
+                            )
+                        }
+                        catch(error){}
+                    }
+                    if(!comment.content) return;
+                    let commentHTML = yt2009templates.videoComment(
+                        comment.authorUrl,
+                        comment.authorName,
+                        flags.includes("fake_dates")
+                        ? yt2009utils.fakeDateSmall(theoreticalIndex)
+                        : comment.time,
+                        comment.content.split("<br><br>").join("<br>"),
+                        flags,
+                        true,
+                        likes,
+                        id,
+                        comment.r,
+                        null,
+                        handleCommentAvatar(comment.authorAvatar),
+                        trueDate
+                    )
+                
+                    if(customRating == 1) {
+                        commentHTML = commentHTML.replace(
+                            "watch-comment-up-hover",
+                            "watch-comment-up-on"
+                        )
+                    } else if(customRating == -1) {
+                        commentHTML = commentHTML.replace(
+                            "watch-comment-down-hover",
+                            "watch-comment-down-on"
+                        )
+                    }
+                
+                    comments_html += commentHTML
+                    totalCommentCount++
+                })
+                code = code.replace(`yt2009_comment_count`, totalCommentCount)
+                code = code.replace(`<!--yt2009_add_comments-->`, comments_html)
+                callbacksMade++;
+                if(devTimings) {
+                    let progress = `${callbacksMade}/${requiredCallbacks}`
+                    console.log(`new comments (${progress})`, time)
+                }
+                if(requiredCallbacks == callbacksMade) {
+                    render_endscreen();
+                    fillFlashIfNeeded();
+                    callback(code)
+                }
+            }, true)
         } else {
             code = code.replace("yt2009_hook_more_comments", "hid")
             code = code.replace(`yt2009_comment_count`, totalCommentCount)
@@ -2444,8 +2974,11 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         let related_html = ""
         let related_index = 0;
         data.related.forEach(video => {
-            if(yt2009utils.time_to_seconds(video.length) >= 1800
-            && data.length <= 1200) return;
+            if((yt2009utils.time_to_seconds(video.length) >= 1800
+            && data.length <= 1200)
+            || shouldFilter(
+                video.id, video.title, video.creatorName, video.creatorUrl
+            )) return;
 
             // flagi
             let uploader = video.creatorName
@@ -2596,30 +3129,6 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
             `
                 }
             })
-
-            if(endscreen_version !== 1) {
-                // alt endscreen css
-                // the endsceen currently seen on the html5 player was initially
-                // a "alt" endscreen, the primary one being the 2008 endscreen.
-                // may be enabled by setting endscreen_version to 1
-                // but i haven't touched it since aug 2022 so no promises
-                endscreen_html += `
-                
-                <style>
-                /*endscreen-alt css*/
-
-                .endscreen-video, .gr {
-                    color: #4d4b46 !important;
-                }
-
-                .endscreen-video {
-                    background-image: url(/player-imgs/endscreen-bg-opt.png);
-                    overflow: hidden;
-                    background-repeat: repeat-x;
-                }
-                </style>
-                `
-            }
             code = code.replace(
                 `<!--yt2009_endscreen_html_insert-->`,
                 endscreen_html
@@ -2679,23 +3188,6 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         code = code.replace("video_tags_html", tags_html)
         
         // category
-        const category_numbers = {
-            "Autos & Vehicles": 2,
-            "Comedy": "35",
-            "Education": "34",
-            "Entertainment": "24",
-            "Film & Animation": "1",
-            "Gaming": "33",
-            "Howto & Style": "26",
-            "Music": "31",
-            "News & Politics": "32",
-            "Nonprofits & Activism": "29",
-            "People & Blogs": "22",
-            "Pets & Animals": "15",
-            "Science & Technology": "28",
-            "Sports": "30",
-            "Travel & Events": "19"
-        }
         code = code.replace(`category_name`, data.category)
         code = code.replace(
             `category_link`,
@@ -2755,6 +3247,12 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         let rydCallbackSent = false;
         requiredCallbacks++;
         yt2009ryd.readWait(data.id, (rating) => {
+            let rateCount = rating.l + rating.d
+            code = code.replace(
+                "yt2009_ratings_count",
+                yt2009utils.countBreakup(rateCount)
+            )
+            rating = rating.r
             if(!rating.toString().includes(".5")) {
                 rating = rating.toString() + ".0"
             }
@@ -2814,38 +3312,100 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     callback(code)
                 }
             }
-        })
+        }, true)
 
         // allow_clientside_ryd -- time out serverside fetch of ryd
         // if it takes longer than 300ms
         // this includes the ~700-800ms of fetchVideoData
         // so by the timeout point, ryd is taking at least 1 second to respond
-        if(flags.includes("allow_clientside_ryd")
-        && !rydCallbackSent && !useFlash) {
-            setTimeout(() => {
-                if(!rydCallbackSent) {
-                    rydCallbackSent = true;
-                    callbacksMade++;
-                    if(devTimings) {
-                        let progress = `${callbacksMade}/${requiredCallbacks}`
-                        console.log(`ryd (timeout) (${progress})`, time)
-                    }
-                    if(requiredCallbacks == callbacksMade) {
-                        render_endscreen();
-                        fillFlashIfNeeded();
-                        callback(code)
-                    }
-                    code = code.replace(
-                        `id="ratingMessage"`,
-                        `id="ratingMessage" class="hid"`
-                    )
-                    code = code.split("4.5").join("0.0")
-                    code = code.replace(
-                        `//yt2009-rating`,
-                        yt2009templates.clientsideRydScript
-                    )
+        function putClientsideRyd() {
+            if(!rydCallbackSent) {
+                rydCallbackSent = true;
+                callbacksMade++;
+                if(devTimings) {
+                    let progress = `${callbacksMade}/${requiredCallbacks}`
+                    console.log(`ryd (timeout) (${progress})`, time)
                 }
-            }, 300)
+                code = code.replace("yt2009_ratings_count", "0")
+                if(requiredCallbacks == callbacksMade) {
+                    render_endscreen();
+                    fillFlashIfNeeded();
+                    callback(code)
+                }
+                code = code.replace(
+                    `id="ratingMessage"`,
+                    `id="ratingMessage" class="hid"`
+                )
+                code = code.split("4.5").join("0.0")
+                code = code.replace(
+                    `//yt2009-rating`,
+                    yt2009templates.clientsideRydScript
+                )
+            }
+        }
+        putClientsideRyd()
+
+		// private video indicator
+		if(data.isPrivate) {
+			code = code.replace(
+				`<!--yt2009_pv-->`, yt2009templates.privateVideoIndicator
+			)
+		} else {
+			code = code.replace(`<!--yt2009_pv-->`, ``)
+		}
+
+        // owned video indicator
+        if(data.isOwned) {
+            code = code.replace(
+                `<!--yt2009_owned_video_panel-->`,
+                yt2009templates.ownedVideoBox(data.id)
+            )
+            code = code.replace("yt2009_cho", "has_owned_video_box")
+        } else {
+            code = code.replace(`<!--yt2009_owned_video_panel-->`, ``)
+        }
+
+        // playback tracking data
+        if(data.playbackTracking
+        && (req.query.with_pchelper == 1
+        || (req.headers.cookie
+        && req.headers.cookie.includes("with_pchelper_watch")))) {
+            let tracks = data.playbackTracking;
+            let playbackUrl = (
+                tracks
+             && tracks.videostatsPlaybackUrl
+             && tracks.videostatsPlaybackUrl.baseUrl
+            )
+            let watchtimeUrl = (
+                tracks
+             && tracks.videostatsWatchtimeUrl
+             && tracks.videostatsWatchtimeUrl.baseUrl
+            )
+            // generate cpn
+            const max = 4294967295;
+            let cpn = Buffer.alloc(12)
+            for (let i = 0; i < 3; i++) {
+                cpn.writeUint32LE(Math.floor(Math.random() * max), (i * 4))
+            }
+            cpn = yt2009utils.base64toUrl(cpn.toString("base64"))
+            playbackUrl += "&cpn=" + cpn
+            watchtimeUrl += "&cpn=" + cpn
+            // let know
+            let playbackShorthand = genStatShorthand()
+            while(statsUrlShorthands[playbackShorthand]) {
+                playbackShorthand = genStatShorthand()
+            }
+            let watchtimeShorthand = genStatShorthand()
+            while(statsUrlShorthands[watchtimeShorthand]) {
+                watchtimeShorthand = genStatShorthand()
+            }
+            statsUrlShorthands[playbackShorthand] = ["PLAYBACK", playbackUrl]
+            statsUrlShorthands[watchtimeShorthand] = ["WATCHTIME", watchtimeUrl]
+            code = code.replace(
+                `//yt2009-stats`,
+                `var playbackIdShorthand = "${playbackShorthand}";
+                var watchtimeIdShorthand = "${watchtimeShorthand}"`
+            )
         }
 
         // sharing
@@ -2912,13 +3472,14 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         }
         if(flags.includes("share_behavior")) {
             if(shareBehaviorServices[
-                flags.split("share_behavior")[1].split(":")[0]
+                flags.split("share_behavior")[1].split(":")[0].split(";")[0]
             ]) {
+                let set = flags.split("share_behavior")[1]
+                               .split(":")[0]
+                               .split(";")[0]
                 code = code.replace(
                     `<!--yt2009_share_insert-->`,
-                    createShareHTML(shareBehaviorServices[
-                        flags.split("share_behavior")[1].split(":")[0]
-                    ])
+                    createShareHTML(shareBehaviorServices[set])
                 )
             } else {
                 code = code.replace(
@@ -2937,6 +3498,11 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         function fillFlashIfNeeded() {
             // flash
             if(useFlash) {
+                let sabr = flags.includes("exp_sabr") && !data.d
+                let sabrHfr = (
+                    flags.includes("exp_turbocharge_sabr_hfr")
+                 && flags.includes("exp_turbocharge")
+                )
                 let vq = "2"
                 if(flash_url.includes("2012.swf")
                 || flash_url.includes("2010.swf")) {
@@ -2958,39 +3524,59 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                         flash_url += "&flip=1"
                     }
                 }
-                if((req.headers["cookie"] || "").includes("f_h264")
+                if(((req.headers["cookie"] || "").includes("f_h264")
+                || sabr)
                 && flash_url.includes("/watch.swf")
                 && !flashCompat.includes("formats")) {
                     // create format maps and urls for the 2009 player
+                    // 37 - hd1080 (sabr exclusive)
                     // 22 - hd720
                     // 35 - "large" - hq - 480p
                     // 5 - standard quality, other numbers may have worked too
                     let fmtMap = ""
                     let fmtUrls = ""
-                    if(qualityList.includes("720p")) {
-                        fmtMap += "22/2000000/9/0/115"
-                        fmtUrls += `22|http://${config.ip}:${config.port}/exp_hd?video_id=${data.id}`
-                        fmtUrls += yt2009trusted.urlContext(
-                            data.id, "PLAYBACK_HD", (data.length >= 60 * 30)
-                        )
-                    } else if(qualityList.includes("480p")) {
-                        fmtMap += `35/0/9/0/115`
-                        fmtUrls += `35|http://${config.ip}:${config.port}/get_480?video_id=${data.id}`
-                        fmtUrls += yt2009trusted.urlContext(
+                    if(qualityList.includes("1080p")
+                    && sabr && flags.includes("hd_1080")
+                    || (flags.includes("hd_1080") && sabr && sabrHfr
+                    && qualityList.filter(s => {
+                        return s&&s.includes("1080p")
+                    })[0])) {
+                        fmtMap += "37/3000000/9/0/115"
+                    }
+                    if(qualityList.includes("720p")
+                    || (sabr
+                    && sabrHfr
+                    && qualityList.filter(s => {
+                        return s&&s.includes("720p")
+                    })[0])) {
+                        let fmtUrl = `http://${config.ip}:${config.port}/exp_hd?video_id=${data.id}`
+                        fmtUrl += yt2009trusted.urlContext(
                             data.id, "PLAYBACK_HQ", (data.length >= 60 * 30)
                         )
+                        fmtMap += "22/2000000/9/0/115"
+                        fmtUrls += `22|${fmtUrl}`
+                    } else if(qualityList.includes("480p")) {
+                        let fmtUrl = `http://${config.ip}:${config.port}/get_480?video_id=${data.id}`
+                        fmtUrl += yt2009trusted.urlContext(
+                            data.id, "PLAYBACK_HQ", (data.length >= 60 * 30)
+                        )
+                        fmtMap += `35/0/9/0/115`
+                        fmtUrls += `35|${fmtUrl}`
                     }
                     if(fmtMap.length > 0) {
                         fmtMap += ","
                         fmtUrls += ","
                     }
                     fmtMap += "5/0/7/0/0"
-                    fmtUrls += `5|http://${config.ip}:${config.port}/get_video?video_id=${data.id}/mp4`
-                    fmtUrls += yt2009trusted.urlContext(
+                    let basicFmtUrl = `http://${config.ip}:${config.port}/get_video?video_id=${data.id}/mp4`
+                    basicFmtUrl += yt2009trusted.urlContext(
                         data.id, "PLAYBACK_STD", (data.length >= 60 * 30)
                     )
+                    fmtUrls += `5|${basicFmtUrl}`
                     flash_url += "&fmt_map=" + encodeURIComponent(fmtMap)
-                    flash_url += "&fmt_url_map=" + encodeURIComponent(fmtUrls)
+                    if(!sabr) {
+                        flash_url += "&fmt_url_map=" + encodeURIComponent(fmtUrls)
+                    }
                 }
                 
                 let ccModuleAs2 = encodeURIComponent(
@@ -3011,11 +3597,10 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     flash_url += "&cc_load_policy=2"
                 }
 
-                // always_annotations flash
                 if(flags.includes("always_annotations")) {
                     flash_url += "&iv_load_policy=1"
                 } else {
-                    flash_url += "&iv_load_policy=2"
+                    flash_url += "&iv_load_policy=3"
                 }
 
                 flash_url += "&enablejsapi=1"
@@ -3090,8 +3675,27 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     let keywords = data.tags.join(",").split("&").join("")
                     flash_url += "&keywords=" + keywords
                 }
+
+                // storyboards
+                if(flags.includes("use_storyboards")
+                && flash_url.includes("/watch.swf")) {
+                    let storyboardUrl = [
+                        `http://${config.ip}:${config.port}`,
+                        `/storyboard_fetch?video_id=${data.id.substring(0,11)}`
+                    ].join("")
+                    storyboardUrl = encodeURIComponent(storyboardUrl)
+                    flash_url += [
+                        "&seekbar_thumbs=1",
+                        "&thumbnail_tiles_url=" + storyboardUrl
+                    ].join("")
+                }
                 
                 flash_url += render_endscreen_f()
+
+                // sabr & sabr hd handling
+                if(sabr) {
+                    flash_url += "&sabr=1"
+                }
 
                 // final flash object
                 code = code.replace(
@@ -3126,7 +3730,8 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         && (qualityList.includes("720p")
         || qualityList.includes("480p"))
         && !data.live
-        && !useSabr) {
+        && !useSabr
+        && !data.d) {
             let enableConnCheck = "";
             if(req.headers.cookie
             && req.headers.cookie.includes("playback_quality=0")) {
@@ -3168,38 +3773,26 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                 // 480p
                 code = code.replace(`<!--yt2009_hq_btn-->`, `<span class="hq"></span>`)
             }
-        } else if(!useFlash
-        && (qualityList.includes("720p")
-        || qualityList.includes("480p"))
-        && data.live) {
-            // hd buttons for live
-            let use720p = qualityList.includes("720p")
-            code = code.replace(
-                `<!--yt2009_style_hq_button-->`,
-                yt2009templates.playerCssHDBtn   
-            )
-
-            // js logic
-            code = code.replace(
-                `//yt2009-exp-hq-btn`,
-                yt2009templates.playerHDLive(
-                    data.id, use720p, autoHQ
-                )
-            )
-
-            // 720p
-            if(use720p) {
-                code = code.replace(`<!--yt2009_hq_btn-->`, `<span class="hq hd"></span>`)
-            } else {
-                // 480p
-                code = code.replace(`<!--yt2009_hq_btn-->`, `<span class="hq"></span>`)
-            }
         } else if((!useFlash
-        && (qualityList.includes("720p")
+        && ((qualityList.includes("720p")
         || qualityList.includes("480p"))
-        && useSabr)) {
+        || (flags.includes("exp_turbocharge_sabr_hfr")
+        && ((qualityList.filter(s => {
+            return (s && s.includes("480p"))
+        })[0])
+        || (qualityList.filter(s => {
+            return (s && s.includes("720p"))
+        })[0]))))
+        && useSabr)
+        && !data.d) {
             // hd buttons for sabr
             let use720p = qualityList.includes("720p")
+            if(flags.includes("exp_turbocharge_sabr_hfr")) {
+                // allow high framerate qualities as well
+                use720p = !!(qualityList.filter(s => {
+                    return (s && s.includes("720p"))
+                })[0])
+            }
             code = code.replace(
                 `<!--yt2009_style_hq_button-->`,
                 yt2009templates.playerCssHDBtn   
@@ -3228,7 +3821,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                 // 480p
                 code = code.replace(`<!--yt2009_hq_btn-->`, `<span class="hq"></span>`)
             }
-        } else if(data.length >= 3600) {
+        } else if(data.length >= 3600 && !useFlash) {
             // no hd but check hour counter
             code = code.replace(
                 `//yt2009-exp-hq-btn`,
@@ -3289,6 +3882,23 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
             code = code.replace(`<!--sup-->`, "")
         }
 
+        // transcript tab
+        if(flags.includes("html5_transcript") && !useFlash) {
+            code = code.replace(
+                `<!--yt2009-tab-transcript-->`,
+                yt2009templates.watch_tab_transcript_btn
+            )
+        }
+
+        // turbocharge js includes
+        if(flags.includes("exp_turbocharge")
+        && !useFlash) {
+            code = code.replace(
+                `<!--yt2009_tc_tweaks-->`,
+                yt2009templates.turbochargeJSIncludes
+            )
+        }
+
         // exp_related
         if(flags.includes("exp_related")) {
             requiredCallbacks++;
@@ -3317,6 +3927,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
             }
             yt2009search.related_from_keywords(
                 lookup_keyword, data.id, flags, (html, rawData) => {
+                    // videoFilters handled in related_from_keywords
                     rawData.forEach(video => {
                         endscreen_queue.push({
                             "title": video.title,
@@ -3332,12 +3943,16 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                     })
                     exp_related_html += html;
 
-                    // add old defualt "related" videos at the end
+                    // add old default "related" videos at the end
                     data.related.forEach(video => {
                         if(video.uploaded
                         && parseInt(video.uploaded.split(" ")[0]) >= 15
                         && video.uploaded.includes("years")
-                        && !html.includes(`data-id="${video.id}"`)) {
+                        && !html.includes(`data-id="${video.id}"`)
+                        && !shouldFilter(
+                            video.id, video.title,
+                            video.creatorName, video.creatorUrl
+                        )) {
                             // only 15 years or older & no repeats
 
                             // handle flag
@@ -3403,7 +4018,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                         callback(code)
                     }
                 },
-                req.protocol, false, customOld
+                req.protocol, false, customOld, videoFilters
             )
         }
 
@@ -3448,19 +4063,21 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                 }).then(r => {
                     if(r.status !== 404) {
                         r.buffer().then(buffer => {
-                            fs.writeFileSync(fname, buffer)
-                            channelIcon = oldChannelIconPath
-                            setChannelIcon()
-                            markAsDone()
+                            fs.writeFile(fname, buffer, () => {
+                                channelIcon = oldChannelIconPath
+                                setChannelIcon()
+                                markAsDone()
+                            })
                         })
                     } else {
                         // no old icon, use current
-                        fs.writeFileSync(fname, "")
-                        if(!fs.existsSync(`../${channelIcon}`)) {
-                            channelIcon = "/assets/site-assets/default.png"
-                        }
-                        setChannelIcon()
-                        markAsDone()
+                        fs.writeFile(fname, "", () => {
+                            if(!fs.existsSync(`../${channelIcon}`)) {
+                                channelIcon = "/assets/site-assets/default.png"
+                            }
+                            setChannelIcon()
+                            markAsDone()
+                        })
                     }
                 })
             }
@@ -3488,23 +4105,49 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         }
 
         // channel banners
-        this.getBanner(data, flags, (banner) => {
-            let channelUrl = data.author_id
-                           ? "/channel/" + data.author_id
-                           : data.author_url
-            if(banner) {
-                code = code.replace(
-                    `<!--yt2009_bannercard-->`,
-                    yt2009templates.watchBanner(
-                        channelUrl, banner
+        let serversideBannerPull = true;
+        if((req.query.with_pchelper == 1
+        || (req.headers.cookie
+        && req.headers.cookie.includes("with_pchelper_watch")))
+        || (req.query.exp_turbocharge == 1
+        || flags.includes("exp_turbocharge"))) {
+            serversideBannerPull = false;
+            requiredCallbacks--;
+        }
+        if(serversideBannerPull) {
+            this.getBanner(data, flags, (banner) => {
+                let channelUrl = data.author_id
+                            ? "/channel/" + data.author_id
+                            : data.author_url
+                if(banner) {
+                    code = code.replace(
+                        `<!--yt2009_bannercard-->`,
+                        yt2009templates.watchBanner(
+                            channelUrl, banner
+                        )
                     )
-                )
-            }
-            callbacksMade++;
-            if(devTimings) {
-                let progress = `${callbacksMade}/${requiredCallbacks}`
-                console.log(`banner (${progress})`, time)
-            }
+                }
+                callbacksMade++;
+                if(devTimings) {
+                    let progress = `${callbacksMade}/${requiredCallbacks}`
+                    console.log(`banner (${progress})`, time)
+                }
+                if(requiredCallbacks <= callbacksMade) {
+                    render_endscreen()
+                    fillFlashIfNeeded();
+                    try {
+                        callback(code)
+                    }
+                    catch(error) {}
+                }
+            })
+        } else {
+            code = code.replace(
+                `<!--yt2009_bannercard-->`,
+                `<div id="yt2009-bannercard-container"></div>
+                <script src="/assets/site-assets/yt2009csbanner.js"></script>
+                <script>placeChannelBanner("${data.author_id}")</script>`
+            )
             if(requiredCallbacks <= callbacksMade) {
                 render_endscreen()
                 fillFlashIfNeeded();
@@ -3513,8 +4156,26 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                 }
                 catch(error) {}
             }
-        })
-        
+        }
+
+        // comments hide all option
+        if(req.headers.cookie
+        && req.headers.cookie.includes("comment_options_hall=1")) {
+            code = code.replace(
+                "yt2009-marker-comments-collapsed-body", "hid"
+            )
+            code = code.replace(
+                "yt2009-marker-comments-collapsed-header",
+                "yt-uix-expander-collapsed"
+            )
+            code = code.replace("yt2009-marker-hall-checked", "grayText")
+            code = code.replace(
+                `id="option-hide-all"`, `id="option-hide-all" checked`
+            )
+        } else {
+            code = code.replace(" yt2009-marker-comments-collapsed-body", "")
+            code = code.replace(" yt2009-marker-comments-collapsed-header", "")
+        }
 
         if(requiredCallbacks == 0) {
             render_endscreen()
@@ -3537,7 +4198,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         if(continuations_cache[token]) {
             callback(continuations_cache[token])
         } else {
-            fetch("https://www.youtube.com/youtubei/v1/next?prettyPrint=false", {
+            fetch(hostname + "/youtubei/v1/next?prettyPrint=false", {
                 "headers": {
                     "accept": "*/*",
                     "accept-language": "en-US,en;q=0.9",
@@ -3578,6 +4239,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                             return c.commentId;
                         }).filter(s => {return s}).join(",")
                         let commentLikeCounts = {}
+                        let commentPublishDates = {}
                         let url = [
                             "https://www.googleapis.com/youtube/v3/comments",
                             "?part=snippet",
@@ -3592,13 +4254,18 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                                 r.items.forEach(i => {
                                     let id = i.id;
                                     let likeCount = i.snippet.likeCount
+                                    let publishedDate = i.snippet.publishedAt;
                                     commentLikeCounts[id] = likeCount
+                                    commentPublishDates[id] = publishedDate
                                 })
                             }
 
                             comments = comments.map((c) => {
                                 if(commentLikeCounts[c.commentId]) {
                                     c.likes = commentLikeCounts[c.commentId]
+                                }
+                                if(commentPublishDates[c.commentId]) {
+                                    c.date = commentPublishDates[c.commentId]
                                 }
                                 return c;
                             })
@@ -3652,7 +4319,9 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
 
 
     "get_video_comments": function(id, callback, flags) {
-        if(cache.read()[id]) {
+        if(cache.read()[id]
+        && (!flags
+        || (flags && flags.includes && !flags.includes("no-cache")))) {
             callback(cache.read()[id].comments);
         } else {
             const pb = require("./proto/cmts_pb")
@@ -3677,11 +4346,9 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                 commentRequest.serializeBinary()
             ).toString("base64"))
             
-            this.request_continuation(token, id, (flags || ""),
-                (comment_data) => {
-                    callback(comment_data)
-                }
-            )
+            this.request_continuation(token, id, (flags || ""), (cmts) => {
+                callback(cmts)
+            }, (flags && flags.includes && flags.includes("continuation-y")))
         }
     },
 
@@ -3767,7 +4434,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
     "bulk_get_videos": function(ids, callback) {
         let processedVideos = 0;
 
-        let videos = JSON.parse(JSON.stringify(ids))
+        let videos = ids.slice()
         videos.forEach(video => {
             this.fetch_video_data(video, () => {
                 processedVideos++;
@@ -3784,10 +4451,61 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
 
     "receive_update_custom_comments": function(comments) {
         custom_comments = comments;
+        yt2009utils.passSyncComments(custom_comments)
     },
 
     "custom_comments": function() {
         return JSON.parse(JSON.stringify(custom_comments));
+    },
+
+    "create_newest_continuation": function(videoId, pbDate) {
+        const pb = require("./proto/newestFirstComments_pb")
+        let msg = new pb.newestComments()
+
+        let nestedmsg1 = new pb.newestComments.pb1()
+        nestedmsg1.setConstant1(512)
+        nestedmsg1.setConstant2(953267991)
+        msg.addNestedmsg1(nestedmsg1)
+
+        msg.setZeroint(0)
+
+        let nestedmsg3 = new pb.newestComments.pb3()
+        let nestedmsg4 = new pb.newestComments.pb3.pb4()
+        nestedmsg4.setBefore(pbDate)
+        nestedmsg3.addNestedmsg4(nestedmsg4)
+        msg.addNestedmsg3(nestedmsg3)
+
+        let get_newest_first_token = Buffer.from(
+            msg.serializeBinary()
+        ).toString("base64")
+        .split("/").join("_")
+        .split("+").join("-")
+        .split("=").join("")
+
+        // generate comment continuation token
+        const cmts_pb = require("./proto/cmts_pb")
+        let commentRequest = new cmts_pb.comments()
+        let videoMsg = new cmts_pb.comments.video()
+        videoMsg.setVideoid(videoId)
+        commentRequest.addVideomsg(videoMsg)
+        commentRequest.setType(6)
+
+        let commentsReqParamsMain = new cmts_pb.comments.commentsReq()
+        commentsReqParamsMain.setRankedstreams(
+            "get_newest_first--" + get_newest_first_token
+        )
+        commentsReqParamsMain.setSectiontype("comments-section")
+
+        let crpChild = new cmts_pb.comments.commentsReq.commentsData()
+        crpChild.setVideoid(videoId)
+        crpChild.setH(1)
+        commentsReqParamsMain.addCommentsdatareq(crpChild)
+        commentRequest.addCommentsreqmsg(commentsReqParamsMain)
+
+        let continuationToken = encodeURIComponent(Buffer.from(
+            commentRequest.serializeBinary()
+        ).toString("base64"))
+        return continuationToken;
     },
 
     "get_old_comments": function(data, callback, overrideDate) {
@@ -3814,54 +4532,8 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         }*/
 
         // generate get_newest_first token
-        const pb = require("./proto/newestFirstComments_pb")
-        let msg = new pb.newestComments()
-
-        let nestedmsg1 = new pb.newestComments.pb1()
-        nestedmsg1.setConstant1(512)
-        nestedmsg1.setConstant2(953267991)
-        msg.addNestedmsg1(nestedmsg1)
-
-        msg.setZeroint(0)
-
-        let nestedmsg3 = new pb.newestComments.pb3()
-        let nestedmsg4 = new pb.newestComments.pb3.pb4()
-        nestedmsg4.setBefore(pbDate)
-        nestedmsg3.addNestedmsg4(nestedmsg4)
-        msg.addNestedmsg3(nestedmsg3)
-
-        let get_newest_first_token = Buffer.from(
-            msg.serializeBinary()
-        ).toString("base64")
-        .split("/").join("_")
-        .split("+").join("-")
-        .split("=").join("")
-
-        // generate comment continuation token
-        let id = data.id
-
-        const cmts_pb = require("./proto/cmts_pb")
-        let commentRequest = new cmts_pb.comments()
-        let videoMsg = new cmts_pb.comments.video()
-        videoMsg.setVideoid(id)
-        commentRequest.addVideomsg(videoMsg)
-        commentRequest.setType(6)
-
-        let commentsReqParamsMain = new cmts_pb.comments.commentsReq()
-        commentsReqParamsMain.setRankedstreams(
-            "get_newest_first--" + get_newest_first_token
-        )
-        commentsReqParamsMain.setSectiontype("comments-section")
-
-        let crpChild = new cmts_pb.comments.commentsReq.commentsData()
-        crpChild.setVideoid(id)
-        crpChild.setH(1)
-        commentsReqParamsMain.addCommentsdatareq(crpChild)
-        commentRequest.addCommentsreqmsg(commentsReqParamsMain)
-
-        let continuationToken = encodeURIComponent(Buffer.from(
-            commentRequest.serializeBinary()
-        ).toString("base64"))
+        let continuationToken = this.create_newest_continuation(data.id, pbDate)
+        let id = data.id;
 
         this.request_continuation(
             continuationToken, id, "comments_remove_future", (comments) => {
@@ -3879,7 +4551,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
     "hasComment": function(video, commentId) {
         let temp = []
         if(custom_comments[video]) {
-            temp = JSON.parse(JSON.stringify(custom_comments[video]))
+            temp = custom_comments[video]
                    .filter(s => s.id == commentId)
         }
         if(temp[0]) {
@@ -3969,20 +4641,22 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
                 }).then(r => {
                     if(r.status !== 404) {
                         r.buffer().then(buffer => {
-                            fs.writeFileSync(fname, buffer)
-                            bannerUrl = "/assets/" + id + "_header.jpg";
-                            dataSent = true
-                            callback(bannerUrl)
-                            if(devTimings) {
-                                console.log("using old banner; pulled")
-                            }
+                            fs.writeFile(fname, buffer, () => {
+                                bannerUrl = "/assets/" + id + "_header.jpg";
+                                dataSent = true
+                                callback(bannerUrl)
+                                if(devTimings) {
+                                    console.log("using old banner; pulled")
+                                }
+                            })
                         })
                     } else {
                         defaultBanner()
-                        fs.writeFileSync(fname, "")
-                        if(devTimings) {
-                            console.log("using default banner; old not found")
-                        }
+                        fs.writeFile(fname, "", () => {
+                            if(devTimings) {
+                                console.log("using default banner; old not found")
+                            }
+                        })
                         return;
                     }  
                 })
@@ -4019,6 +4693,699 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
 
     "getVisitorId": function() {
         return visitorId
+    },
+	
+	"miniParse": function(playerResponse) {
+		let data = {
+			"isMiniResponse": true,
+			"upload": "-",
+			"rawResponse": playerResponse
+		}
+		let videoDetails = playerResponse.videoDetails
+		if(!videoDetails) return data;
+        if(playerResponse.playabilityStatus
+        && playerResponse.playabilityStatus.status == "UNPLAYABLE") {
+            data.unplayable = true;
+        }
+		data.description = videoDetails.shortDescription
+		data.viewCount = videoDetails.viewCount || "0"
+		data.author_name = videoDetails.author;
+		data.id = videoDetails.videoId;
+		data.author_url = "/channel/" + videoDetails.channelId
+		data.title = videoDetails.title
+		data.author_id = videoDetails.channelId
+		data.author_img = "/minipicty?channel=" + videoDetails.channelId
+		data.tags = videoDetails.keywords || [];
+		data.related = []
+        data.comments = []
+		data.length = parseInt(videoDetails.lengthSeconds)
+		data.freezeSync = true;
+		data.isPrivate = videoDetails.isPrivate
+        data.isOwned = videoDetails.isOwnerViewing
+		data.qualities = ["360p"]
+        data.extendedItagData = []
+        if(playerResponse.streamingData
+        && playerResponse.streamingData.adaptiveFormats
+        && playerResponse.streamingData.adaptiveFormats.length >= 1) {
+            data.qualities = []
+            playerResponse.streamingData.adaptiveFormats.forEach(quality => {
+                if(quality.qualityLabel
+                && quality.qualityLabel.includes("s")) {
+                    quality.qualityLabel = quality.qualityLabel.replace(
+                        "s", "p"
+                    ).replace("p50", "p").replace("p60", "p")
+                }
+                data.qualities.push(quality.qualityLabel)
+                let xtags = false;
+                if(quality.xtags) {
+					try {
+						if(quality.xtagsDecodo) {
+                            xtags = quality.xtagsDecodo;
+                        } else {
+                            xtags = playerProto.xtags.deserializeBinary(
+                                quality.xtags
+                            ).toObject()
+                        }
+					}
+					catch(error){}
+					let isSr = false;
+					if(xtags && xtags.partList) {
+						xtags.partList.forEach(p => {
+							if(p.key == "sr"
+                            && (p.value == "1" || p.value == "2")) {
+								isSr = true;
+							}
+						})
+					}
+					if(isSr) {
+						if(!data.superResolutions) {
+							data.superResolutions = []
+						}
+						data.superResolutions.push([
+							quality.qualityLabel,
+							quality.itag,
+							quality.mimeType
+						])
+					}
+                }
+                data.extendedItagData.push([
+                    quality.itag,quality.qualityLabel,quality.height,
+                    quality.xtags,quality.mimeType,xtags
+                ])
+            })
+        }
+        if(playerResponse.streamingData
+        && playerResponse.streamingData.isD) {
+            data.d = true;
+            data.rawStreams = playerResponse.streamingData
+        }
+        if(playerResponse.playbackTracking) {
+            data.playbackTracking = playerResponse.playbackTracking
+        }
+        if(playerResponse.emptyUploadString) {
+            data.upload = ""
+        }
+		data.category = "-"
+        if(playerResponse.playabilityStatus
+        && playerResponse.playabilityStatus.status == "LOGIN_REQUIRED") {
+            data.restricted = true;
+        }
+        let isLive = videoDetails.isLive
+        data.live = isLive
+		yt2009exports.extendWrite("players", data.id, playerResponse)
+		return data;
+	},
+
+    "turbochargeFillin": function(req, res) {
+        if(!yt2009utils.isAuthorized(req)) {
+            res.sendStatus(401)
+            return;
+        }
+        let token = yt2009utils.get_used_token(req)
+        let id = req.query.video_id
+        if(!id) {
+            res.sendStatus(400)
+            return;
+        }
+        id = id.replace(/[^a-zA-Z0-9+\-+_]/g, "").substring(0, 11)
+        let existingPlayer = null;
+        if(yt2009exports.read().players[id]) {
+            existingPlayer = yt2009exports.read().players[id]
+        }
+        let videoFilters = yt2009utils.getFilterData(req)
+        function shouldFilter(id, title, creatorName, creatorUrl) {
+            return (videoFilters.videos.includes(id)
+            || videoFilters.videos.filter(s => {
+                return title.toLowerCase().includes(
+                    s.toLowerCase()
+                )
+            })[0]
+            || videoFilters.channels.filter(s => {
+                return creatorName.toLowerCase().includes(
+                    s.toLowerCase()
+                )
+            })[0]
+            || (creatorUrl
+            && creatorUrl.includes("channel/")
+            && videoFilters.channels.includes(
+                creatorUrl.split("channel/")[1]
+            ))
+            || (creatorUrl
+            && creatorUrl.startsWith("UC")
+            && videoFilters.channels.includes(creatorUrl)))
+        }
+        let response = {}
+        let resetCache = (req.query.resetcache == "1")
+        this.fetch_video_data(id, (data) => {
+            if(data.commentsDisabled) {
+                response.commentBox = yt2009languages.apply_lang_to_code(
+                    yt2009templates.disabledCommentsNotice, req
+                )
+            }
+            response.uploadDate = handleUploadDate(data, req)
+            response.category = data.category
+            response.categoryNumber = category_numbers[data.category]
+            response.endscreenHTML = ""
+            response.relatedVideosHTML = ""
+            function sendoff() {
+                if(req.headers.format == "ser") {
+                    let stringResponse = ""
+                    for(let field in response) {
+                        stringResponse += "=======-yt2009-field-" + field + "=======\n"
+                        stringResponse += response[field]
+                    }
+                    res.send(stringResponse)
+                } else {
+                    res.send(response)
+                }
+            }
+            let shouldGetRelated = (
+                !req.headers.cookie
+             || !req.headers.cookie.includes("wayback_features")
+             || !req.headers.cookie.includes("exp_related")
+            )
+            if(shouldGetRelated) {
+                this.get_related_videos(id, (related) => {
+                    if(!related || !related.forEach) related = []
+                    // render endscreen
+                    const endscreen_sections = [
+                        `<div class="endscreen-section" style="opacity: 1;">`,
+                        `<div class="endscreen-section hid" style="opacity: 0;">`
+                    ]
+                    let endscreen_section_index = 0;
+                    let endscreen_section_html = endscreen_sections[0]
+                    related.forEach(video => {
+                        if(yt2009utils.time_to_seconds(video.length) >= 1800
+                        || shouldFilter(
+                            video.id, video.title,
+                            video.creatorName, video.creatorUrl
+                        )) return;
+                        // render related section
+                        response.relatedVideosHTML += yt2009templates.relatedVideo(
+                            video.id,
+                            video.title,
+                            req.protocol,
+                            video.length,
+                            video.views,
+                            video.creatorUrl,
+                            video.creatorName,
+                            ((req.headers && req.headers.cookie) || "")
+                        )
+                        // render endscreen
+                        endscreen_section_html += yt2009templates.endscreenVideo(
+                            video.id,
+                            req.protocol,
+                            yt2009utils.time_to_seconds(video.length),
+                            video.title,
+                            2,
+                            video.creatorUrl,
+                            video.creatorName,
+                            video.views,
+                            5,
+                            ""
+                        )
+                    
+                        endscreen_section_index++;
+                        if(endscreen_section_index % 2 == 0) {
+                            endscreen_section_html += `</div>`
+                            response.endscreenHTML += endscreen_section_html;
+                            endscreen_section_html = endscreen_sections[1]
+                        }
+                    })
+                    sendoff()
+                }, "", (
+                    req.headers.cookie && req.headers.cookie.includes("exp_related")
+                ))
+            } else {
+                response.endscreenHTML = ""
+                response.relatedVideosHTML = ""
+                sendoff()
+            }
+            // uncache ryd if new video
+            if(data.confirmedTrueUpload
+            && Date.now() - new Date(data.upload).getTime() <= oneWeek) {
+                if(yt2009ryd.readCache(id + "/e")) {
+                    yt2009ryd.removeFromCache(id + "/e")
+                } else if(yt2009ryd.isOngoingFetch(id, true)) {
+                    yt2009ryd.readWait(id, (r) => {
+                        yt2009ryd.removeFromCache(id + "/e")
+                    }, true)
+                }
+            }
+        }, "", token, false, resetCache, true, false, existingPlayer)
+    },
+        
+    "parseHeatmap": function(frameworkUpdates, videoLengthMs) {
+        if(!frameworkUpdates
+        || !frameworkUpdates.entityBatchUpdate
+        || !frameworkUpdates.entityBatchUpdate.mutations) return false;
+        
+        let markers = []
+        let markerDecorations = false
+        
+        frameworkUpdates.entityBatchUpdate.mutations.forEach(m => {
+            try {
+                let a = m.payload.macroMarkersListEntity.markersList.markers
+                if(a.filter(s => {
+                    return s.intensityScoreNormalized
+                })[0]) {
+                    markers = m.payload.macroMarkersListEntity
+                               .markersList.markers
+                    markerDecorations = m.payload.macroMarkersListEntity
+                                         .markersList.markersDecoration
+                }
+                
+            }
+            catch(error){}
+        })
+        
+        if(markers.length == 0) return false;
+        
+        let chartUrl = [
+            "/chart?cht=lc:nda&chs=593x110&chco=647b5c",
+            "&chxus=1&chd=t:"
+        ]
+        
+        let chartParts = []
+        markers.forEach(m => {
+            chartParts.push((m.intensityScoreNormalized * 100).toFixed(1))
+        })
+        chartUrl.push(chartParts.join(","))
+        
+        let chm = [
+            "B,b6cfadaa,0,0,0"
+        ]
+        if(markerDecorations
+        && markerDecorations.timedMarkerDecorations
+        && markerDecorations.timedMarkerDecorations.forEach) {
+            // use innertube data for top points
+            try {
+                let chxl = []
+                let chxp = []
+                let m = markerDecorations.timedMarkerDecorations
+                m.forEach(d => {
+                    let start = d.visibleTimeRangeStartMillis
+                    let end = d.visibleTimeRangeEndMillis
+                    start = Math.floor((start / videoLengthMs) * 100)
+                    end = Math.floor((end / videoLengthMs) * 100)
+                    let chxpPosition = (Math.floor(
+                        (d.decorationTimeMillis / videoLengthMs) * 100
+                    ))
+                    if(chxpPosition <= 5) {
+                        chxpPosition += 4
+                    }
+                    /*if(end - start <= 3) {
+                        chxpPosition = Math.round((end - start) / 2)
+                    }*/
+                    chm.push("1,647b5c,0," + start + ":" + end)
+                    /*chxp.push((Math.floor(
+                        (d.decorationTimeMillis / videoLengthMs) * 100
+                    )))*/
+                    chxp.push(chxpPosition)
+                    chxl.push(yt2009utils.seconds_to_time(
+                        Math.floor(d.decorationTimeMillis / 1000)
+                    ))
+                })
+                chartUrl.push("&chxl=" + chxl.join("|"))
+                chartUrl.push("&chxp=" + chxp.join(","))
+            }
+            catch(error){
+                console.log(error)
+            }
+        } else {
+            // fallback to one manually pulled top point
+            try {
+                let mStarts = markers.map(s => {
+                    return s.startMillis
+                })
+                let topMarker = markers.sort((a,b) => {
+                    return b.intensityScoreNormalized
+                         - a.intensityScoreNormalized
+                })[0]
+                let topInMstarts = mStarts.filter(s => {
+                    return s == topMarker.startMillis
+                })[0]
+                let tmIndex = mStarts.indexOf(topInMstarts)
+                let tmPercentage = Math.floor((tmIndex / markers.length) * 100)
+                chartUrl.push("&chxp=" + tmPercentage)
+                chartUrl.push("&chxl=1:|" + yt2009utils.seconds_to_time(
+                    Math.floor(topMarker.startMillis / 1000)
+                ))
+            }
+            catch(error){}
+        }
+        
+        chartUrl.push("&chm=" + chm.join("|"))
+        
+        return chartUrl.join("");
+    },
+
+    "progressReport": function(req, res) {
+        if(!yt2009utils.isAuthorized(req)
+        || !yt2009mobilehelper.hasLogin(req)) {
+            res.sendStatus(401)
+            return;
+        }
+        if(!req.query.pid || !statsUrlShorthands[req.query.pid]) {
+            res.sendStatus(400)
+            return;
+        }
+        let url = statsUrlShorthands[req.query.pid]
+        switch(url[0]) {
+            case "PLAYBACK": {
+                // playback start
+                yt2009mobilehelper.requestStatsUrl(
+                    req,
+                    url[1]
+                    + [
+                        "&ver=2&cplatform=mobile",
+                        "&cbr=com.google.android.youtube",
+                        "&cff=SMALL_FORM_FACTOR&c=android"
+                    ].join("")
+                )
+                break;
+            }
+            case "WATCHTIME": {
+                // watchtime
+                let rt = req.query.st
+                let state = (req.query.state == "paused" ? "paused" : "playing")
+                let final = req.query.final == "1"
+                yt2009mobilehelper.requestStatsUrl(
+                    req,
+                    url[1]
+                    + [
+                        "&ver=2&cplatform=mobile",
+                        "&cbr=com.google.android.youtube&cff=SMALL_FORM_FACTOR",
+                        "&c=android&state=" + state + "&rt=" + rt,
+                        "&et=" + rt + "&st=" + rt
+                    ].join("")
+                    + (final ? "&final=1" : "")
+                )
+                break;
+            }
+        }
+        res.send("")
+    },
+
+    "dashPlaybackHandler": function(req, res) {
+        if(!req.query.pid
+        || (req.query.type !== "table" && req.query.type !== "media")
+        || (req.query.type == "media" && !req.query.range)
+        || !videoUrlShorthands[req.query.pid]) {
+            res.sendStatus(400)
+            return;
+        }
+        let checkRange = req.query.range
+        if(req.query.type == "media") {
+            if(!checkRange.includes("-")) {
+                res.sendStatus(400)
+                return;
+            }
+            let rangeStart = parseInt(checkRange.split("-")[0])
+            let rangeEnd = parseInt(checkRange.split("-")[1])
+            if(req.query.type == "media"
+            && (isNaN(rangeStart) || isNaN(rangeEnd)
+            || rangeEnd - rangeStart <= 0
+            || rangeEnd - rangeStart >= 9000000)) {
+                res.sendStatus(400)
+                return;
+            }
+        }
+        if(req.query.type == "table") {
+            let shorthand = videoUrlShorthands[req.query.pid]
+            fetch(shorthand[0] + "&range=0-" + parseInt(shorthand[1]) + 500, {
+                "headers": {
+                    "user-agent": ANDROID_REQ_UA
+                }
+            }).then(r => {
+                if(r.status >= 400) {
+                    res.sendStatus(r.status)
+                    return;
+                }
+                r.buffer().then(r => {
+                    let metadataResponse = {}
+                    function readTimescale(file) {
+                        let mvhdBox = file.indexOf("mvhd") + 16
+                        return file.readUInt32BE(mvhdBox)
+                    }
+
+                    let header = r
+                    let duration = header.indexOf("mvhd") + 20
+                    duration = header.readUInt32BE(duration)
+                    let timescale = readTimescale(r)
+                    duration = Math.floor(duration / timescale)
+
+                    // offset
+                    let firstMoof = r.indexOf("moof")
+                    let mediaStart = firstMoof - 4
+
+                    // read sidx
+                    let sidx = header.indexOf("sidx")
+                    let sidxSize = header.readUInt32BE(sidx - 4)
+                    sidx = header.slice(sidx + 4, sidx + sidxSize - 4)
+                    let cursor = 8; // skip flags + refid
+                    let sidxTimescale = sidx.readUInt32BE(cursor)
+                    cursor += 14
+                    let referenceCount = sidx.readUInt16BE(cursor)
+                    cursor += 2
+                    sidx = sidx.slice(cursor)
+                    cursor = 0
+                    let sidxRefs = []
+                    let msOffset = 0;
+                    let bOffset = mediaStart;
+                    for (let i = 0; i < referenceCount ; i++) {
+                        let sample = sidx.slice(cursor, cursor + 12)
+                        let refSize = sample.readUInt32BE(0)
+                        let duration = sample.readUInt32BE(4)
+                        cursor += 12
+                        let durationMs = Math.floor(
+                            (duration / sidxTimescale) * 1000
+                        )
+                        let start = msOffset;
+                        let end = msOffset + durationMs
+                        msOffset += durationMs
+                        sidxRefs.push({
+                            "size": refSize,
+                            "start": bOffset,
+                            "duration": durationMs,
+                            "startMs": start,
+                            "endMs": end
+                        })
+                        bOffset += refSize
+                    }
+
+                    metadataResponse = {
+                        "firstFragmentStart": mediaStart,
+                        "mediaLookup": sidxRefs
+                    }
+
+                    res.send(metadataResponse)
+                })
+            })
+        } else {
+            fetch(
+                videoUrlShorthands[req.query.pid][0]
+                + "&range=" + req.query.range,
+            {
+                "headers": {
+                    "user-agent": ANDROID_REQ_UA
+                }
+            }).then(r => {
+                if(r.status >= 400) {
+                    res.status(r.status).send("")
+                    return;
+                }
+                r.buffer().then(r => {
+                    res.send(r)
+                })
+            })
+        }
+    },
+
+    "languageHandleUploadDate": languageHandleUploadDate,
+
+    "prestartSabr": function(req, pr, callback) {
+        if(!pr.sabrBase) return;
+        let cookie = req.headers.cookie || ""
+        
+        // recreate user itag selection, normally done mostly by client js
+        let hd = cookie.includes("playback_quality=2")
+        let userPref = false;
+        let enableSr = cookie.includes("exp_sabr_enable_superresolution")
+        let hdDefault1080 = cookie.includes("hd_1080")
+        let useQualityPicker = cookie.includes("watch_modern_features")
+        if(cookie.includes("server_encoded_sabr_pref=")) {
+            try {
+                userPref = cookie.split("server_encoded_sabr_pref=")[1]
+                                 .split(";")[0]
+                userPref = JSON.parse(Buffer.from(
+                    userPref.split("-").join("+").split("_").join("/"),
+                    "base64"
+                ))
+            }
+            catch(error){}
+        }
+        let qualities = [];
+        let addedResolutions = []
+        try {
+            // adapted from clientside html5-player
+            let fmts = pr.streamingData.adaptiveFormats
+            fmts = fmts.map(s => {
+                if(s.xtags) {
+                    try {
+                        s.xtagsC = playerProto.xtags.deserializeBinary(
+                            s.xtags
+                        ).toObject()
+                    }
+                    catch(error){}
+                }
+                return s;
+            })
+            if(!enableSr) {
+                fmts = fmts.filter(s => {
+                    if(!s.xtagsC) return 1;
+                    try {
+                        let isSr = ((s.xtagsC.partList[0].key == "sr")
+                                && (s.xtagsC.partList[0].value == "1"
+                                || s.xtagsC.partList[0].value == "2"))
+                        if(isSr) return false;
+                    }
+                    catch(error){}
+                    return true;
+                })
+            }
+            let vp8Res = fmts.filter(s => {
+                return s.mimeType&&s.mimeType.includes("vp8")
+            })
+            let h264Res = fmts.filter(s => {
+                return s.mimeType&&s.mimeType.includes("avc1")
+            })
+            let vp9Res = fmts.filter(s => {
+                return s.mimeType&&s.mimeType.includes("vp9")
+            })
+            let av1Res = fmts.filter(s => {
+                return s.mimeType&&s.mimeType.includes("av01")
+            })
+            let perCodecQualities = {
+                "vp8": vp8Res,
+                "h264": h264Res,
+                "vp9": vp9Res,
+                "av1": av1Res
+            }
+            let codecPreference = ["vp8", "h264", "vp9", "av1"]
+            if(cookie
+            && cookie.indexOf("sabr_codec_pref") !== -1) {
+                codecPreference = cookie.split("sabr_codec_pref")[1]
+                                .split(";")[0]
+                                .split(":")[0]
+                                .split(",")
+            }
+            function addQualitiesUsingPreference(pref) {
+                pref.forEach(function(c) {
+                    try {
+                        perCodecQualities[c].forEach(function(res) {
+                            if(addedResolutions.indexOf(res.qualityLabel) == -1
+                            || res.itag == 214 || res.itag == 216) {
+                                qualities.push(res)
+                                addedResolutions.push(res[1])
+                            }
+                        })
+                    }
+                    catch(error){}
+                })
+            }
+            addQualitiesUsingPreference(codecPreference)
+            if(qualities.length == 0 || addedResolutions.length == 0) {
+                // no qualities with selected codec pref, fallback to default
+                addQualitiesUsingPreference(["vp8","h264","vp9","av1"])
+            }
+            qualities = qualities.sort(function(a,b) {
+                return b.height - a.height
+            }).sort(function(a,b) {
+                return b.qualityLabel.length - a.qualityLabel.length
+            });
+        }
+        catch(error){
+            console.log(error)
+        }
+        if(qualities.length == 0) return;
+
+        let videoItag = false;
+        if(userPref) {
+            let qualityPrefData = {
+                "tier1": [],
+                "tier2": []
+            }
+            qualities.forEach(q => {
+                if(q.itag == userPref[0]) {
+                    // perfect match, tier1
+                    qualityPrefData.tier1.push(q)
+                } else if(q.qualityLabel.indexOf(userPref[1]) !== -1
+                || userPref[1].indexOf(q.qualityLabel) !== -1) {
+                    // resolution match but itag not, tier2
+                    qualityPrefData.tier2.push(q)
+                }
+
+
+                if(qualityPrefData.tier1
+                && qualityPrefData.tier1.length >= 1) {
+                    videoItag = qualityPrefData.tier1[0].itag
+                } else if(qualityPrefData.tier2
+                && qualityPrefData.tier2.length >= 1) {
+                    videoItag = qualityPrefData.tier2[0].itag
+                }
+            })
+        } else if(enableSr && hd) {
+            let topHeight = hdDefault1080 ? 1080 : 720
+            let topSrQuality = qualities.filter(s => {
+                return s
+                    && s.xtagsC
+                    && s.xtagsC.partList
+                    && s.xtagsC.partList[0].key=="sr"
+                    && (s.xtagsC.partList[0].value=="1"
+                    || s.xtagsC.partList[0].value=="2")
+                    && s.height <= topHeight
+            })[0]
+            if(topSrQuality && topSrQuality.itag) {
+                videoItag = topSrQuality.itag
+            }
+        }
+
+        let pid = pr.sabrBase.split("pid=")[1].split("&")[0]
+        let fReq = {
+            "query": {
+                "user_video_itag": videoItag,
+                "ri": "1",
+                "hd": hd,
+                "headers": req.headers,
+                "offset": "0"
+            }
+        }
+
+        if(!useQualityPicker) {
+            fReq.query.user_video_itag = null;
+            delete fReq.query.user_video_itag;
+        }
+
+        let pfid = ""
+        let pfch = "qwertyuiopasdfghjklzxcvbnm".split("")
+        while(pfid.length !== 8) {
+            pfid += pfch[Math.floor(Math.random() * 26)]
+        }
+
+        if(devTimings) {
+            console.log("prestarting sabr", pid, Date.now(), videoItag)
+        }
+
+        yt2009sabr.writeOngoingFetch(pfid)
+        yt2009sabr.handlePlayer(pid, 0, fReq, (sabrResp) => {
+            if(devTimings) {
+                console.log("prestart sabr got", Date.now())
+            }
+            yt2009sabr.callbackOngoingFetch(pfid, sabrResp)
+        })
+
+        return pfid;
     }
 }
 
@@ -4065,9 +5432,10 @@ const validationKeys = {
     "altData": 0x5a,
     "alt2Data": 0xa,
     "alt4Data": [
-        101,99,54,52,55,50,56,48,49,102,52,54,99,54,
-        52,52,48,100,97,49,97,55,56,54,56,50,55,56,
-        53,51,99,50,55,101,53,51,57,53,101,100
+        102,102,102,97,56, 97,49,57,97, 53,
+        101, 55, 53,99,99, 97,97,50,54,100,
+        51, 57,101,53,52, 48,54,53,99, 52,
+        49,101, 98,55,54,101,98,55,98, 56
     ],
     "nameKeys": [
         "90591020308095113033",

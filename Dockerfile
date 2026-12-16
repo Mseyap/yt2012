@@ -1,5 +1,5 @@
-FROM node:lts-alpine3.20
-RUN apk add --no-cache imagemagick cabextract && \
+FROM node:lts-alpine3.24
+RUN apk add --no-cache imagemagick cabextract git && \
     wget -P /tmp/ https://www.freedesktop.org/software/fontconfig/webfonts/webfonts.tar.gz && \
     tar -xzf /tmp/webfonts.tar.gz -C /tmp && \
     cabextract /tmp/msfonts/arial32.exe -d /tmp && \
@@ -36,7 +36,7 @@ ENV YT2009_PORT=80 \
     YT2009_AC=false \
     YT2009_GDATA_AUTH=false
 
-RUN npm install && \
+RUN npm install --allow-git=root && \
     ln -s /data/androiddata.json back/androiddata.json && \
     ln -s /data/tvdata.json back/tvdata.json && \
     ln -s /data/config.json back/config.json && \

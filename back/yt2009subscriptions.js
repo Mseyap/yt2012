@@ -18,6 +18,9 @@ const page = fs.readFileSync("../subscriptions.htm").toString()
 const config = require("./config.json")
 const doodles = require("./yt2009doodles")
 const languages = require("./language_data/language_engine")
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
 
 let saved_subscription_data = {}
 
@@ -79,9 +82,7 @@ module.exports = {
         require("./cache_dir/userid_cache").read(url, (id) => {
             // read from cache
             // main channel clean fetch
-            fetch(`https://www.youtube.com/youtubei/v1/browse?key=${
-                yt2009exports.read().api_key
-            }`, {
+            fetch(`${hostname}/youtubei/v1/browse?prettyPrint=false`, {
                 "headers": constants.headers,
                 "referrer": "https://www.youtube.com/",
                 "referrerPolicy": "strict-origin-when-cross-origin",
@@ -122,9 +123,7 @@ module.exports = {
 
                 // we have videos :D
                 function getVideosByParam(param, browseId) {
-                    fetch(`https://www.youtube.com/youtubei/v1/browse?key=${
-                        yt2009exports.read().api_key
-                    }`, {
+                    fetch(`${hostname}/youtubei/v1/browse?prettyPrint=false`, {
                         "headers": constants.headers,
                         "referrer": "https://www.youtube.com/",
                         "referrerPolicy": "strict-origin-when-cross-origin",
@@ -275,12 +274,12 @@ module.exports = {
         && Math.floor(Date.now() / 1000) - saved_subscription_data[url].time <= 600) {
             if(sendRawData) {
                 res.send(
-                    JSON.parse(JSON.stringify(saved_subscription_data[url]))
+                    saved_subscription_data[url]
                 )
                 return;
             }
             res.send(this.parse_new_videos(
-                JSON.parse(JSON.stringify(saved_subscription_data[url])), flags
+                saved_subscription_data[url], flags
             ))
         } else {
             // clean fetch
@@ -297,7 +296,109 @@ module.exports = {
                 
                 videos.forEach(video => {
                     if(video.richItemRenderer) {
-                        video = video.richItemRenderer.content.videoRenderer
+                        video = video.richItemRenderer.content
+                        if(video && video.lockupViewModel) {
+                            video = video.lockupViewModel
+                            let id = video.contentId
+                            let time = "00:00"
+                            let badges = []
+                            try {
+                                let ovs = video.contentImage.thumbnailViewModel
+                                               .overlays;
+                                ovs.forEach(o => {
+                                    if(o.thumbnailBottomOverlayViewModel) {
+                                        o = o.thumbnailBottomOverlayViewModel
+                                             .badges
+                                        o.forEach(badge => {
+                                            badge = badge.thumbnailBadgeViewModel
+                                            badges.push([
+                                                badge.badgeStyle, badge.text
+                                            ])
+                                        })
+                                    }
+                                })
+                                badges.forEach(b => {
+                                    if(b[1].includes(":")) {
+                                        try {
+                                            let t = yt2009utils.time_to_seconds(
+                                                b[1]
+                                            )
+                                            if(!isNaN(t)
+                                            && typeof(t) == "number") {
+                                                time = b[1];
+                                            }
+                                        }
+                                        catch(error) {}
+                                    }
+                                })
+                            }
+                            catch(error) {console.log(error)}
+                            try {
+                                video = video.metadata.lockupMetadataViewModel
+                                let title = video.title.content
+                                let views = "0 views"
+                                let upload = "?"
+                                let md = []
+                                let mt = []
+                                let badges = []
+                                try {
+                                    md = video.metadata.contentMetadataViewModel
+                                              .metadataRows
+                                    md.forEach(r => {
+                                        try {
+                                            r.metadataParts.forEach(p => {
+                                                if(p.text) {
+                                                    mt.push(p.text.content)
+                                                }
+                                            })
+                                        }
+                                        catch(error) {}
+                                        if(r.badges) {
+                                            try {
+                                                r.badges.forEach(b => {
+                                                    if(b.badgeViewModel) {
+                                                        b = b.badgeViewModel;
+                                                        badges.push([
+                                                            b.badgeStyle,
+                                                            b.badgeText
+                                                        ])
+                                                    }
+                                                })
+                                            }
+                                            catch(error) {}
+                                        }
+                                    })
+                                }
+                                catch(error) {}
+                                mt.forEach(text => {
+                                    if(text && text.includes(" ago")) {
+                                        upload = utils.backportDate(text);
+                                    } else if((text && text.includes("views"))
+                                    || text) {
+                                        views = utils.countBreakup(
+                                            utils.approxSubcount(
+                                                text.split(" ")[0]
+                                            )
+                                        ) + " views"
+                                    }
+                                })
+                                data.videos.push({
+                                    "id": id,
+                                    "badges": badges,
+                                    "time": time,
+                                    "thumbnail": "//i.ytimg.com/vi/"
+                                               + id + "/hqdefault.jpg",
+                                    "upload": upload,
+                                    "views": views,
+                                    "title": title
+                                })
+                            }
+                            catch(error) {console.log(error)}
+                            return;
+                        }
+                        if(video && video.videoRenderer) {
+                            video = video.videoRenderer
+                        }
                         if(!video.viewCountText) {
                             video.viewCountText = {
                                 "simpleText": ""
@@ -335,7 +436,7 @@ module.exports = {
                     }
                 })
 
-                saved_subscription_data[url] = JSON.parse(JSON.stringify(data))
+                saved_subscription_data[url] = data
                 if(sendRawData) {
                     res.send(data)
                     return;
@@ -353,7 +454,8 @@ module.exports = {
         let videosSource = data.videos;
         videosSource = videosSource.filter(s => {return !(
             s.badges
-            && s.badges.includes("BADGE_STYLE_TYPE_MEMBERS_ONLY")
+            && (s.badges.includes("BADGE_STYLE_TYPE_MEMBERS_ONLY")
+            || s.badges.includes("BADGE_MEMBERS_ONLY"))
         )})
 
         videosSource.forEach(video => {

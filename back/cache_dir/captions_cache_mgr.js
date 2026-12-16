@@ -63,11 +63,12 @@ module.exports = {
                 cache[id] = languages;
                 //this.write(id, languages)
             }
-            if(yt2009exports.read().players[id]) {
-                parsePlayer(yt2009exports.read().players[id])
-                setTimeout(() => {
-                    yt2009exports.delete("players", id)
-                }, 200)
+            if(yt2009exports.read().players[id]
+            || yt2009exports.read().players[id + "/hfr"]) {
+                parsePlayer((
+                    yt2009exports.read().players[id]
+                 || yt2009exports.read().players[id + "/hfr"]
+                ))
             } else {
                 yt2009html.innertube_get_data(id, (player) => {
                     parsePlayer(player)
@@ -81,5 +82,5 @@ module.exports = {
 // update pliku cache co 1h
 let cacheWrite = setInterval(() => {
     if(config.fallbackMode) return;
-    fs.writeFileSync(`${__dirname}/captions_cache.json`, JSON.stringify(cache))
+    fs.writeFile(`${__dirname}/captions_cache.json`, JSON.stringify(cache), () => {})
 }, 3600000)

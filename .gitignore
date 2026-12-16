@@ -10,6 +10,7 @@ assets/*.mp3
 assets/*.m4a
 assets/*.wmv
 assets/*.avi
+assets/sbt-*
 assets/charts_temp/
 assets/user-uploads-tmp/
 back/cache_dir/annotations/*
@@ -30,6 +31,9 @@ back/androiddata.json
 back/mobilehelper_userdata.json
 back/autoshare_userdata
 back/yt2009experimentals.js
+back/cache_dir/subtitles
+back/cache_dir/subtitles/*
+assets/dsabr-*
 
 # yt assets
 master-vfl121679.png
@@ -95,3 +99,12 @@ assets/site-assets/youtube_logo_small_grey-vfl41206.png
 # other
 node_modules/
 node_modules/*
+back/GeoLite2-City.mmdb
+back/ikPlayground.js
+.setup_done
+.setup.bat
+.setup-part1.bat
+.setup-part2.bat
+.start.bat
+.setup_error
+yt2009starter.exe

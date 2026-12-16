@@ -141,6 +141,10 @@ if(location.href.indexOf("watch") !== -1) {
 
     // save watched video to history
     // only cookie approach
+    var pchelperHistory = (
+        document.cookie
+    && document.cookie.indexOf("use_yt_history") !== -1
+    )
     var watchHistory = ""
     var cookies = document.cookie.split(";")
     for(var c in cookies) {
@@ -149,7 +153,7 @@ if(location.href.indexOf("watch") !== -1) {
         }
     }
     
-    if(watchHistory.length > 4000) {
+    if(watchHistory.length > 4000 && !pchelperHistory) {
         // if we surpass the cookie limit (4KB) make a backup for use later and clear
         document.cookie = "watch_history_backup_" + Date.now()
                           + "=" + watchHistory
@@ -159,7 +163,7 @@ if(location.href.indexOf("watch") !== -1) {
     }
 
     var videoId = $(".email-video-url").value.split("?v=")[1]
-    if(watchHistory.indexOf(videoId) == -1) {
+    if(watchHistory.indexOf(videoId) == -1 && !pchelperHistory) {
         watchHistory = encodeURIComponent($(".watch-vid-ab-title").innerHTML)
                        + "&" + $("#watch-view-count").innerHTML
                        + "&" + $(".email-video-url").value.split("?v=")[1]
@@ -244,7 +248,7 @@ if(location.href.indexOf("watch") !== -1) {
             ].join("&")
             r.send(params)
             r.onreadystatechange = function(e) {
-                if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+                if(r.readyState == 4 || this.readyState == 4) {
                     if(r.status == 200) {
                         var id = r.responseText;
 
@@ -459,8 +463,7 @@ function favorite_video() {
         r.send("video_id=" + currentId)
         r.onreadystatechange = function(e) {
             if((r.readyState && r.readyState == 4)
-            || (this.readyState && this.readyState == 4) 
-            || (e.readyState && e.readyState == 4)) {
+            || (this.readyState && this.readyState == 4)) {
                 if(r.status >= 400) {
                     alert("This video is already in your favorites!")
                     return;
@@ -538,7 +541,7 @@ function favorite_undo() {
 }
 
 // more comments
-function onWatchCommentsShowMore() {
+function onWatchCommentsShowMore(serializedNext) {
     $("#watch-comments-show-more-td").style.display = "none"
     var nextPage = parseInt($(".comments-container").getAttribute("data-page")) + 1
     var continuationToken = $(".comments-container").getAttribute("data-continuation-token")
@@ -550,7 +553,17 @@ function onWatchCommentsShowMore() {
     } else {
         r = new ActiveXObject("Microsoft.XMLHTTP");
     }
-    r.open("GET", "/get_more_comments?r=" + Math.random())
+    var url = ["/get_more_comments"]
+    if(serializedNext && serializedNext.indexOf("reload") !== -1) {
+        url.push("?mode=reload")
+    }
+    url = url.join("")
+    if(url.indexOf("?") !== -1) {
+        url += "&r=" + Math.random()
+    } else {
+        url += "?r=" + Math.random()
+    }
+    r.open("GET", url)
     if(continuationToken
     && continuationToken !== "yt2009_comments_continuation_token") {
         r.setRequestHeader(
@@ -564,9 +577,12 @@ function onWatchCommentsShowMore() {
         )
     }
     r.setRequestHeader("source", location.href)
+    if(serializedNext == "reload") {    
+        r.setRequestHeader("priority", "u=7")
+    }
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             $("#watch-comments-show-more-td").style.display = "block"
             // add html sent from server
             $(".comments-container").innerHTML += r.responseText
@@ -576,6 +592,14 @@ function onWatchCommentsShowMore() {
                     "data-continuation-token",
                     r.responseText.split(";yt_continuation=")[1]
                 )
+                if(!r.responseText.split(";yt_continuation=")[1]) {
+                    var showMore = document.getElementById(
+                        "watch-comments-show-more-td"
+                    )
+                    if(showMore) {
+                        showMore.style.display = "none"
+                    }
+                }
             }
             catch(error) {}
             // calc comment count + add page indicator
@@ -583,12 +607,19 @@ function onWatchCommentsShowMore() {
                             + r.responseText.split("watch-comment-entry").length - 1
             $("#watch-comment-count").innerHTML = commentCount
             $(".comments-container").setAttribute("data-page", nextPage)
+            // extend likecount if necessary
+            if(r.getResponseHeader("x-yt2009-extend-likecount")
+            && (!document.body.className
+            || document.body.className.indexOf("extended-comment-likecount") == -1)) {
+                document.body.className += " extended-comment-likecount"
+            }
         }
     }
 }
 
 // comment replies
-function loadReplies(continuation, button, commentId) {
+function loadReplies(continuation, button, commentId, collapseButtonText) {
+    var originalText = button.innerHTML
     button.innerHTML = "&raquo; ..."
     var r;
     if (window.XMLHttpRequest) {
@@ -608,10 +639,26 @@ function loadReplies(continuation, button, commentId) {
     r.setRequestHeader("source", location.href)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             var z = document.getElementById("yt2009-reply-holder-" + commentId)
             setTimeout(function() {
-                button.parentNode.removeChild(button)
+                if(!collapseButtonText) {
+                    button.parentNode.removeChild(button)
+                } else {
+                    var hideText = "« " + (collapseButtonText || "Hide")
+                    button.setAttribute("onclick", "")
+                    button.innerHTML = hideText
+                    button.onclick = function() {
+                        if(!z.style.display || z.style.display !== "none") {
+                            z.style.display = "none"
+                            button.innerHTML = originalText;
+                        } else {
+                            z.style.display = "block"
+                            button.innerHTML = hideText
+                        }
+                        
+                    }
+                }
                 z.innerHTML += r.responseText
             }, 50)
         }
@@ -873,15 +920,21 @@ function toggleExpander(element) {
 
 function toggleCommentsExpander(element) {
     if(element.className.indexOf("yt-uix-expander-collapsed") !== -1) {
-        element.className = "yt-uix-expander-head"
-        getElementsByClassName(
-            element.parentNode, "yt-uix-expander-body"
-        )[0].className = "yt-uix-expander-body"
+        setTimeout(function() {
+            if(window.commentDeexpandCanceled) return;
+            element.className = "yt-uix-expander-head"
+            getElementsByClassName(
+                element.parentNode, "yt-uix-expander-body"
+            )[0].className = "yt-uix-expander-body"
+        }, 10)
     } else {
-        element.className = "yt-uix-expander-head yt-uix-expander-collapsed"
-        getElementsByClassName(
-            element.parentNode, "yt-uix-expander-body"
-        )[0].className = "yt-uix-expander-body hid"
+        setTimeout(function() {
+            if(window.commentDeexpandCanceled) return;
+            element.className = "yt-uix-expander-head yt-uix-expander-collapsed"
+            getElementsByClassName(
+                element.parentNode, "yt-uix-expander-body"
+            )[0].className = "yt-uix-expander-body hid"
+        }, 10)
     }
 }
 
@@ -902,7 +955,7 @@ function morefrom_load() {
     r.setRequestHeader("source", location.href)
     r.send(name)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             $("#watch-channel-discoverbox").innerHTML += r.responseText
 
             // remove indicator so it doesn't load all the time
@@ -969,7 +1022,7 @@ function rateVid(rating) {
     r.setRequestHeader("source", location.href)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             ratingText.innerHTML = "Thanks for rating!"
         }
 
@@ -1028,7 +1081,7 @@ function commentSend() {
     btn.setAttribute("disabled", "")
     btn.setAttribute("value", "Adding comment...")
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             if(r.responseText == "empty") {
                 btn.setAttribute("value", "You must enter a comment!")
                 return;
@@ -1105,7 +1158,7 @@ function sendCmtRating(commentId, rating) {
     r.setRequestHeader("initial", commentScore.getAttribute("data-initial"))
     r.send(null)
     r.onreadystatechange = function(e) {
-        if((r.readyState == 4 || this.readyState == 4 || e.readyState == 4)
+        if((r.readyState == 4 || this.readyState == 4)
         && (r.responseText.indexOf("rating:") !== -1)) {
             var rating = parseInt(r.responseText.replace("rating:", ""))
             var color = "green"
@@ -1154,6 +1207,10 @@ function showReplyForm(comment) {
             body = divs[i].parentNode
         }
     }
+    var commentId = null;
+    try {
+        commentId = comment.id.split("comment-")[1]
+    }catch(error){}
 
     var r;
     if (window.XMLHttpRequest) {
@@ -1161,14 +1218,20 @@ function showReplyForm(comment) {
     } else {
         r = new ActiveXObject("Microsoft.XMLHTTP");
     }
-    r.open("GET", "/reply_template")
+    r.open("GET", "/reply_template?r=" + Math.random())
     r.setRequestHeader("source", location.href)
+    r.setRequestHeader("comment-id", commentId)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if((r.readyState == 4 || this.readyState == 4 || e.readyState == 4)) {
+        if(r.readyState == 4 || this.readyState == 4) {
             body.innerHTML += r.responseText
 
             var replyTo = body.parentNode.getElementsByTagName("a")[0].innerHTML
+            if(replyTo.indexOf("<img") !== -1) {
+                replyTo = replyTo.split(">")
+                replyTo.shift()
+                replyTo = replyTo.join(">")
+            }
             var t = body.getElementsByTagName("textarea")[0]
             t.value = "@" + replyTo + " "
         }
@@ -1216,6 +1279,7 @@ function submitReply(id) {
     }
     r.open("POST", "/comment_post")
     r.setRequestHeader("source", location.href)
+    r.setRequestHeader("reply-comment-id", id)
     r.send('{"comment":"' + document.getElementById(
         "comment_textarea_comment_form_id_" + id
     ).value.split('"').join('\\"') + '"}')
@@ -1223,7 +1287,7 @@ function submitReply(id) {
     btn.setAttribute("disabled", "")
     btn.setAttribute("value", "Adding comment...")
     r.onreadystatechange = function(e) {
-        if((r.readyState == 4 || this.readyState == 4 || e.readyState == 4)) {
+        if(r.readyState == 4 || this.readyState == 4) {
             if(r.responseText == "empty") {
                 btn.setAttribute("value", "You must enter a comment!")
                 return;
@@ -1234,10 +1298,28 @@ function submitReply(id) {
                 )
                 return;
             }
-            btn.setAttribute("value", "Comment Posted!")
-            $(".comments-container").innerHTML += r.responseText;
-            if(document.cookie.indexOf("syncses") !== -1 && newUser) {
-                btn.setAttribute("value", "Comment Posted! (session created)")
+            try {
+                var pchelperU = document.cookie
+                                .split("pchelper_user=")[1]
+                                .split(";")[0];
+                // ^^ will fail if pchelper isn't used and fallback to old code
+                var form = document.getElementById("div_comment_form_id_" + id)
+                var holder = document.getElementById("yt2009-reply-holder-" + id)
+                if(!holder) {
+                    // create holder if nonexistent
+                    holder = document.createElement("div")
+                    holder.id = "yt2009-reply-holder-" + id
+                    document.getElementById("comment-" + id).appendChild(holder)
+                }
+                holder.innerHTML += r.responseText
+                form.parentNode.removeChild(form)
+            }
+            catch(error) {
+                btn.setAttribute("value", "Comment Posted!")
+                $(".comments-container").innerHTML += r.responseText;
+                if(document.cookie.indexOf("syncses") !== -1 && newUser) {
+                    btn.setAttribute("value", "Comment Posted! (session created)")
+                }
             }
         }
     }
@@ -1393,7 +1475,7 @@ function loadFlagMenu(channel) {
         }
         r.send(null)
         r.onreadystatechange = function(e) {
-            if((r.readyState == 4 || this.readyState == 4 || e.readyState == 4)) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 $("#inappropriateVidDiv").innerHTML = r.responseText
             }
         }
@@ -1527,7 +1609,8 @@ function switchVideo(video) {
     currentVideo = id;
 
     var videoUrl = customPlayerUrl + '?' + customPlayerArg + '=' + id
-    if(document.cookie.indexOf("f_h264=on") !== -1) {
+    if(document.cookie.indexOf("f_h264=on") !== -1
+    && document.cookie.indexOf("exp_sabr") == -1) {
         videoUrl += "%2Fmp4"
         var fmtMap = "5/0/7/0/0"
         var fmtUrls = "5|http://" + location.host
@@ -1541,6 +1624,9 @@ function switchVideo(video) {
         catch(error) {}
         videoUrl += "&fmt_map=" + encodeURIComponent(fmtMap)
         videoUrl += "&fmt_url_map=" + encodeURIComponent(fmtUrls)
+    }
+    if(document.cookie.indexOf("exp_sabr") !== -1) {
+        videoUrl += "&sabr=1"
     }
     if(customPlayerUrl.indexOf("2012.swf") !== -1
     || customPlayerUrl.indexOf("cps2.swf") !== -1) {
@@ -1579,6 +1665,36 @@ function switchVideo(video) {
     
     // share tab
     $("#playnav-panel-share-link").value = "http://youtu.be/" + id
+
+    // ryd
+    if(window.use_ryd) {
+        channelRequestRyd(id)
+    }
+}
+
+// ryd for channelpages
+function channelRequestRyd(id) {
+    var r;
+    if (window.XMLHttpRequest) {
+        r = new XMLHttpRequest()
+    } else {
+        r = new ActiveXObject("Microsoft.XMLHTTP");
+    }
+    r.open("GET", "/ryd_request")
+    r.setRequestHeader("source", "?v=" + id)
+    r.send(null)
+    r.onreadystatechange = function(e) {
+        if(r.readyState == 4 || this.readyState == 4) {
+            var rates = document.getElementById("ratingStars")
+                            .getElementsByTagName("button")[0]
+            rates.className = "master-sprite ratingL ratingL-" + r.responseText
+            rates.setAttribute("title", r.responseText)
+        }
+    }
+}
+
+function use_ryd_first_video() {
+    channelRequestRyd(window.currentVideo)
 }
 
 // other playnav tabs (all/uploads/playlists etc)
@@ -1628,9 +1744,10 @@ function openPlaylist(element, switchMode) {
         }
         r.open("GET", "/channel_get_playlist?r=" + Math.random().toString())
         r.setRequestHeader("id", element.getAttribute("data-id"))
+        r.setRequestHeader("fmode-titles", "1")
         r.send(null)
         r.onreadystatechange = function(e) {
-            if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 var tab = document.createElement("div")
                 tab.className = "outer-scrollbox yt2009-scrollbox scrollbox-"
                                 + element.getAttribute("data-id")
@@ -1710,7 +1827,7 @@ function get_video_comments() {
     r.setRequestHeader("id", currentVideo)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             $("#playnav-panel-comments").innerHTML = r.responseText
         }
     }
@@ -1857,8 +1974,7 @@ function playnav_favorite_video() {
 
         r.onreadystatechange = function(e) {
             if((r.readyState && r.readyState == 4)
-            || (this.readyState && this.readyState == 4) 
-            || (e.readyState && e.readyState == 4)) {
+            || (this.readyState && this.readyState == 4) ) {
                 if(r.status >= 400) {
                     alert("This video is already in your favorites!")
                     return;
@@ -2025,7 +2141,7 @@ function playnav_searchChannel() {
     r.setRequestHeader("query", $("#upload_search_query-play").value)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             $("#playnav-play-loading").style.display = "none"
             $(".uploads").className = "uploads hid"
             $(".uploads-filtered").className = "uploads-filtered"
@@ -2052,7 +2168,7 @@ function playnav_sort(sortMode) {
     r.setRequestHeader("sort", sortMode)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             $("#playnav-play-loading").style.display = "none"
             $(".uploads").className = "uploads hid"
             $(".uploads-filtered").className = "uploads-filtered"
@@ -2099,7 +2215,7 @@ function playnav_more(continuation, otherContainer) {
     r.setRequestHeader("continuation", continuation)
     r.send(null)
     r.onreadystatechange = function(e) {
-        if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+        if(r.readyState == 4 || this.readyState == 4) {
             $("#playnav-play-loading").style.display = "none"
             if(!otherContainer) {
                 $(".uploads-filtered").innerHTML += r.responseText
@@ -2154,7 +2270,7 @@ function createPlaynavPlaylists() {
                 ].join("&")
                 r.send(params)
                 r.onreadystatechange = function(e) {
-                    if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+                    if(r.readyState == 4 || this.readyState == 4) {
                         if(r.status == 200) {
                             var id = r.responseText;
 
@@ -2265,7 +2381,7 @@ if((location.href.indexOf("/watch") !== -1
         r.open("GET", "/assets/site-assets/apr1.css")
         r.send(null)
         r.onreadystatechange = function(e) {
-            if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 var style = document.createElement("style")
                 style.innerHTML = r.responseText;
                 document.body.appendChild(style)
@@ -2334,6 +2450,25 @@ statsExpander.onclick = function() {
 // fetch stats
 function loadStats() {
     var id = window.location.href.split("v=")[1].split("&")[0]
+    if(document.cookie
+	&& document.cookie.indexOf("watch_modern_features") !== -1) {
+		var hmap = document.getElementById(
+			"watch-tab-stats-body-optional-heatmap"
+		)
+		var hr;
+		if (window.XMLHttpRequest) {
+			hr = new XMLHttpRequest()
+		} else {
+			hr = new ActiveXObject("Microsoft.XMLHTTP");
+		}
+		hr.open("GET", "/heatmap_chart?video_id=" + id + "&r=" + Math.random())
+		hr.send(null)
+		hr.onreadystatechange = function(e) {
+            if(hr.readyState == 4 || this.readyState == 4) {
+                hmap.innerHTML = hr.responseText
+            }
+        }
+	}
     var v = document.getElementById("watch-view-count").innerHTML
     var s = document.getElementById("ratingStars")
             .getElementsByTagName("button")[0]
@@ -2350,9 +2485,9 @@ function loadStats() {
     r.send(null)
     try {
         r.onreadystatechange = function(e) {
-            if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 statsLoaded = true;
-                $("#watch-tab-stats-body").innerHTML = r.responseText
+                $("#watch-tab-stats-body-content").innerHTML = r.responseText
             }
         }
     }
@@ -2402,7 +2537,7 @@ function loadVideoResponses() {
     try {
         r.send(document.querySelector(".watch-vid-ab-title").innerHTML)
         r.onreadystatechange = function(e) {
-            if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 videoResponsesLoaded = true;
                 document.querySelector("#watch-video-responses-children")
                         .innerHTML = r.responseText
@@ -2486,7 +2621,7 @@ function show_embed() {
         r.open("GET", "/embed_generate")
         r.send(null)
         r.onreadystatechange = function(e) {
-            if(r.readyState == 4 || this.readyState == 4 || e.readyState == 4) {
+            if(r.readyState == 4 || this.readyState == 4) {
                 $("#watch-customize-embed-div").innerHTML = r.responseText
             }
         }
@@ -2568,12 +2703,29 @@ function close_embed() {
 show more from if no related
 ======
 */
+var usingTurbocharge = ((
+    window.location
+ && location.href
+ && location.href.indexOf("exp_turbocharge=1") !== -1
+ && location.href.indexOf("/watch") !== -1
+) || (
+    document.cookie
+ && document.cookie.indexOf("exp_turbocharge") !== -1
+ && window.location
+ && location.href.indexOf("/watch") !== -1
+))
+var usingPchelper = false;
 try {
     var related = getElementsByClassName(
         document.getElementById("watch-related-discoverbox"),
         "video-entry"
     )
-    if(related.length <= 0) {
+	usingPchelper = (
+		window.location
+	 && location.href
+	 && location.href.indexOf("with_pchelper=1") !== -1
+	)
+    if(related.length <= 0 && !usingPchelper && !usingTurbocharge) {
         var channelVids = document.getElementById("watch-channel-videos-panel")
                         .getElementsByTagName("h2")[0]
         toggleExpander(channelVids)
@@ -2609,6 +2761,25 @@ if(location.href.indexOf("/watch") !== -1
 refetch_playlist_watch
 ======
 */
+function scrollToPlaylistVideo() {
+    var dbox = document.getElementById("watch-playlist-discoverbox")
+    var plBox = dbox.getBoundingClientRect().top
+    var videoTop = document.querySelector(
+        ".watch-ppv-vid"
+    )
+    if(videoTop && videoTop.getBoundingClientRect) {
+        videoTop = videoTop.getBoundingClientRect().top
+    } else {
+        videoTop = 0;
+    }
+    var scroll = videoTop - plBox - 180
+    try {
+        dbox.scrollTo(0,scroll)
+    }
+    catch(error){
+        dbox.scrollTop = scroll;
+    }
+}
 if(document.querySelector(".yt2009_marking_fetch_playlist_client")) {
     var marking = document.querySelector(
         ".yt2009_marking_fetch_playlist_client"
@@ -2625,30 +2796,342 @@ if(document.querySelector(".yt2009_marking_fetch_playlist_client")) {
         vr.setRequestHeader("force_next", "1")
     }
     vr.send(null)
-    vr.addEventListener("load", function(e) {
-        // add html from server
-        document.getElementById(
-            "watch-playlist-discoverbox"
-        ).innerHTML += vr.responseText
-        function scrollToVideo() {
-            var dbox = document.getElementById("watch-playlist-discoverbox")
-            var plBox = dbox.getBoundingClientRect().top
-            var videoTop = document.querySelector(
-                ".watch-ppv-vid"
-            )
-            if(videoTop && videoTop.getBoundingClientRect) {
-                videoTop = videoTop.getBoundingClientRect().top
-            } else {
-                videoTop = 0;
+    vr.onreadystatechange = function(e) {
+        if((r.readyState == 4 || this.readyState == 4) && vr.responseText) {
+            // add html from server
+            document.getElementById(
+                "watch-playlist-discoverbox"
+            ).innerHTML += vr.responseText
+            setTimeout(function() {scrollToPlaylistVideo()}, 100)
+        }
+    }
+} else if(document.getElementById("watch-playlist-videos-panel")) {
+    setTimeout(function() {scrollToPlaylistVideo()}, 100)
+}
+
+/*
+======
+pchelper community polls
+======
+*/
+
+var pchelper_polls_called = false;
+function callPchelperPolls(comesFromS) {
+    if(pchelper_polls_called && !comesFromS) return;
+    pchelper_polls_called = true;
+    var r;
+    if (window.XMLHttpRequest) {
+        r = new XMLHttpRequest()
+    } else {
+        r = new ActiveXObject("Microsoft.XMLHTTP");
+    }
+    r.open("GET", "/pchelper_channel_polls?rt=" + Math.random() + "&format=html")
+    r.setRequestHeader("source", location.href)
+    r.send(null)
+    r.onreadystatechange = function(e) {
+        if(r.readyState == 4 || this.readyState == 4) {
+            handleResponse()
+        }
+    }
+    function handleResponse() {
+        if(r.status == 400) {
+            // add signin buttons to all options
+            var options = document.querySelectorAll(".poll-option")
+            for(var z in options) {
+                z = options[z]
+                try {
+                    z.onclick = function() {
+                        var c = confirm([
+                            "You must be signed in to vote on polls.",
+                            "Open signin window?"
+                        ].join(" "))
+                        if(c) {
+                            window.open("/mh_pc_intro")
+                        }
+                    }
+                }
+                catch(error){}
             }
-            var scroll = videoTop - plBox - 180
-            try {
-                dbox.scrollTo(0,scroll)
-            }
-            catch(error){
-                dbox.scrollTop = scroll;
+            return;
+        }
+        r = r.responseText.split("\n")
+        var visiblePolls = []
+        var pollData = []
+        for(var p in r) {
+            var a = r[p]
+            if(a.indexOf && a.indexOf("POLL-DATA-") !== -1) {
+                // valid pollData
+                var pollId = a.split("POLL-DATA-")[1].split("=========")[0]
+                if(document.getElementById("poll-" + pollId)) {
+                    visiblePolls.push(document.getElementById("poll-" + pollId))
+                    pollData.push(a.split("=========")[1])
+                }
             }
         }
-        setTimeout(function() {scrollToVideo()}, 100)
-    }, false)
+        for(var p in visiblePolls) {
+            try {
+                visiblePolls[p].innerHTML = pollData[p]
+            }
+            catch(error){}
+        }
+    }
 }
+function pickPollOption(pollActionKey) {
+    var r;
+    if (window.XMLHttpRequest) {
+        r = new XMLHttpRequest()
+    } else {
+        r = new ActiveXObject("Microsoft.XMLHTTP");
+    }
+    r.open("POST", "/pchelper_comment_action?rt=" + Math.random())
+    r.send(pollActionKey)
+    r.onreadystatechange = function(e) {
+        if(r.readyState == 4 || this.readyState == 4) {
+            setTimeout(function() {callPchelperPolls(true)}, 200)
+        }
+    }
+}
+
+/*
+======
+comment options
+======
+*/
+var commentDeexpandCanceled = false;
+function toggleCommentOptions(source) {
+    if(source == "EXP") {
+        commentDeexpandCanceled = true;
+        document.getElementById("watch-comments-options").className = ""
+        setTimeout(function() {
+            commentDeexpandCanceled = false;
+        }, 100)
+    } else if(source == "CL") {
+        document.getElementById("watch-comments-options").className = "hid"
+    }
+}
+
+function watch_comments_pref_save() {
+    function removeGraytext(checkbox) {
+        checkbox.parentNode.className = checkbox.parentNode.className.replace(
+            "grayText", ""
+        )
+    }
+    var cookieEnd = "; Path=/; expires=Fri, 31 Dec 2066 23:59:59 GMT"
+    var profanityCheckbox = document.getElementById("option-hide-profanity")
+    var hideAllCheckbox = document.getElementById("option-hide-all")
+    var profanity = profanityCheckbox.checked
+                  ? "1" : "0"
+    document.cookie = "comment_options_hprofanity=" + profanity + cookieEnd
+    if(profanity == "1") {
+        profanityCheckbox.parentNode.className += " grayText"
+    } else {
+        removeGraytext(profanityCheckbox)
+    }
+    var hideAll = hideAllCheckbox.checked
+                  ? "1" : "0"
+    document.cookie = "comment_options_hall=" + hideAll + cookieEnd
+    if(hideAll == "1") {
+        hideAllCheckbox.parentNode.className += " grayText"
+    } else {
+        removeGraytext(hideAllCheckbox)
+    }
+    var expander = document.getElementById("watch-comment-panel")
+                           .getElementsByTagName("h4")[0]
+    if(hideAll == "1") {
+        hideAllCheckbox.parentNode.className += " grayText"
+        if(expander.className
+        && expander.className.indexOf("yt-uix-expander-collapsed") == -1) {
+            toggleCommentsExpander(expander)
+        }
+    } else {
+        removeGraytext(hideAllCheckbox)
+        if(expander.className
+        && expander.className.indexOf("yt-uix-expander-collapsed") !== -1) {
+            toggleCommentsExpander(expander)
+        }
+    }
+    var sort = document.getElementById("watch-comments-options")
+                       .getElementsByTagName("form")[0]
+                       .getElementsByTagName("select")[0]
+                       .selectedIndex; //0 -- top, 1 -- new
+    document.cookie = "comment_options_sort=" + sort + cookieEnd
+    $("#watch-comment-count").innerHTML = "0"
+    var comments = document.getElementById("recent_comments")
+                           .getElementsByTagName("div")[0]
+    comments.innerHTML = ""
+    onWatchCommentsShowMore("reload")
+}
+
+/*
+======
+turbocharge fillers
+======
+*/
+if(usingTurbocharge
+|| usingPchelper) {
+    setTimeout(function() {onWatchCommentsShowMore("reload")}, 20)
+    var id = window.location.href.split("v=")[1].split("&")[0]
+    var r;
+    if (window.XMLHttpRequest) {
+        r = new XMLHttpRequest()
+    } else {
+        r = new ActiveXObject("Microsoft.XMLHTTP");
+    }
+    var response = ""
+    function getResponseField(name) {
+        if(!response.split("=======-yt2009-field-" + name + "=======\n")[1]) return false;
+        return response.split("=======-yt2009-field-" + name + "=======\n")[1]
+                       .split("=======-yt2009-field")[0]
+    }
+    r.open("GET", "/etc_oex_videodata?video_id=" + id + "&rt=" + Math.random())
+    r.setRequestHeader("priority", "u=7")
+    r.setRequestHeader("format", "ser")
+    setTimeout(function() {r.send(null)}, 40)
+    r.onreadystatechange = function(e) {
+        if(r.readyState == 4 || this.readyState == 4) {
+            response = r.responseText
+            document.querySelector(".yt2009-default-related").innerHTML = getResponseField("relatedVideosHTML");
+            document.querySelector(".watch-video-added").innerHTML = getResponseField("uploadDate")
+            document.getElementById("watch-video-category").innerHTML = getResponseField("category")
+            document.getElementById("watch-video-category").setAttribute(
+                "href", "/videos?c=" + getResponseField("categoryNumber")
+            )
+            if(getResponseField("commentBox")) {
+                if(document.getElementById("watch-comment-post")) {
+                    document.getElementById("recent_comments").removeChild(
+                        document.getElementById("watch-comment-post")
+                    )
+                }
+                if(document.getElementById("div_main_comment")) {
+                    var box = document.getElementById("div_main_comment")
+                    box.parentNode.parentNode.removeChild(box.parentNode)
+                }
+                var container = document.createElement("div")
+                container.innerHTML = getResponseField("commentBox");
+                document.getElementById("recent_comments").appendChild(container)
+            }
+        }
+    }
+}
+
+
+function fillViewCount() {
+    var id = window.location.href.split("v=")[1].split("&")[0]
+    var r;
+    if (window.XMLHttpRequest) {
+        r = new XMLHttpRequest()
+    } else {
+        r = new ActiveXObject("Microsoft.XMLHTTP");
+    }
+    r.open("GET", "/stream_current_vc?ac="+Math.random()+"&video_id=" + id)
+    r.send(null)
+    r.onreadystatechange = function(e) {
+        if((r.readyState == 4 || this.readyState == 4)
+        && r.status < 400) {
+            document.getElementById("watch-views").innerHTML == r.responseText
+        }
+    }
+}
+
+/*
+======
+sabr fillers
+======
+
+this code is run on 2009 flash player, as switching qualities
+in the player itself can cause video glitches (skipping, freezing, ...)
+*/
+function flashQualityReinit(quality, currentTime) {
+    var videoPlayer = document.getElementById("watch-player-div")
+    var param = videoPlayer.getElementsByTagName("param")[0]
+    var embed = videoPlayer.getElementsByTagName("embed")[0]
+    var url = embed.getAttribute("src")
+    if(url.indexOf("&start=") !== -1) {
+        var start = url.split("&start=")[1].split("&")[0]
+        url = url.replace("&start=" + start, "")
+    }
+    if(url.indexOf("&vq=") !== -1) {
+        var vq = url.split("&vq=")[1].split("&")[0]
+        url = url.replace("&vq=" + vq, "")
+    }
+    url += "&vq=" + quality + "&start=" + parseInt(currentTime || 0)
+    param.setAttribute("value", url)
+    embed.setAttribute("src", url)
+    videoPlayer.innerHTML = videoPlayer.innerHTML // force re-render
+}
+
+/*
+======
+channel "community" tab
+======
+
+not to be confused with posts/backstage
+activate with use_community_for_comments
+*/
+
+setTimeout(function() {
+    // clientside fill channel comments tab (use_community_for_comments)
+    if(document.getElementById("yt2009-community-comments-fill-mark")
+    && window.channelId) {
+        var currentVid = document.getElementById("playnav-watch-link").href
+                                 .split("v=")[1].substring(0,11)
+        var r;
+        if (window.XMLHttpRequest) {
+            r = new XMLHttpRequest()
+        } else {
+            r = new ActiveXObject("Microsoft.XMLHTTP");
+        }
+        r.open(
+            "GET",
+            [
+                "/channel_community_tab",
+                "?channel=" + window.channelId,
+                "&video=" + currentVid,
+                "&r=" + Math.random()
+            ].join("")
+        )
+        r.send(null)
+        r.onreadystatechange = function(e) {
+            if(r.readyState == 4 || this.readyState == 4) {
+                document.getElementById("profile_comments_table")
+                        .getElementsByTagName("tbody")[0].innerHTML = r.responseText
+            }
+        }
+    }
+}, 100)
+
+
+/*
+======
+save to history
+======
+*/
+setTimeout(function() {
+    if(window.watchtimeIdShorthand) {
+        var trackingBaseUrl = "/playback_progress_report?pid="
+        var playback = window.playbackIdShorthand;
+        var date = "";
+        try {
+            date = Date.now()
+        }
+        catch(error) {
+            try {
+                date = new Date().getTime()
+            }
+            catch(error){}
+        }
+
+        var r;
+        if (window.XMLHttpRequest) {
+            r = new XMLHttpRequest()
+        } else {
+            r = new ActiveXObject("Microsoft.XMLHTTP");
+        }
+        pr.open(
+            "GET", trackingBaseUrl + playback
+                   + "&rt=" + date
+                   + "&r=" + Math.random()
+        )
+        pr.send(null)
+    }
+}, 10)

@@ -24,11 +24,9 @@ what environment should be used? (dev/prod)
 dev:
 - logs usage in terminal
 - doesn't require access tokens
-- no possibility of creating an ssl version
 prod:
 - doesn't log normal activity
-- if enabled, will create a bunch of random tokens users will have to enter to use
-- will be possible to create an ssl version on a separate port`)
+- if enabled, will create a bunch of random tokens users will have to enter to use`)
 while(env !== "dev" && env !== "prod") {
     env = readline.question("environment (dev/prod): ")
 }
@@ -72,18 +70,6 @@ do you want to use SSL on a second port?`)
             cfg.SSLPort = readline.question(
                 "\nspecify a different port for the SSL yt2009 version: "
             )
-        }
-    }
-
-    // tokens
-    let rawTokens = ""
-    while(rawTokens !== "n"
-    && rawTokens !== "y") {
-        rawTokens = readline.question(
-            "\n\ndisable tokens requirement? will set tokens as [\"*\"]. (y/n): "
-        ).toLowerCase()
-        if(rawTokens == "y") {
-            cfg.tokens = ["*"]
         }
     }
 }
@@ -130,6 +116,11 @@ if(rawAMResponse.toLowerCase() == "y") {
 console.log(`
 writing configuration to back/config.json.
 you can always rerun this setup in the future to make changes.
+
+additionally, if there are other things you'd like to set up
+(hardening an instance, data api key, properly set uploading, ...)
+have a look at config_params.md.
+
 `)
 fs.writeFileSync(`${__dirname}/back/config.json`, JSON.stringify(cfg))
 console.log(`

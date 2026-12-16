@@ -6,6 +6,9 @@
 
 // zmiana strony
 // 2009 style
+
+var hasPchelperMarker = document.getElementById("yt2009-pchelper-fetched-marker")
+
 function switchPage(num) {
     var currentView = document.querySelector(
         "#grid-view:not(.hid), #expand-view:not(.hid)"
@@ -18,18 +21,45 @@ function switchPage(num) {
     currentPage = parseInt(s.className.split("videos-page-")[1].split(" ")[0])
 
     // what page to open
+    // TODO: TEST AND ACCOUNT FOR NON PCHELPER
+    // TODO: DELETING VIDEOS
     var targetPage = 0;
 
     if(num == "l") {
+        if(window.historyContinuation) return;
         targetPage = pages.length - 1;
     } else if(num == "f") {
-        targetPage = 0;
+        if(window.historyContinuation
+        && window.pageNumVisualOffset !== 1) {
+            location.href = "/my_history"
+            return;
+        } else {
+            targetPage = 0;
+        }
     } else {
         targetPage = currentPage + num;
     }
 
     if(targetPage == -1
-    || !currentView.querySelector(".videos-page-" + targetPage)) return;
+    || !currentView.querySelector(".videos-page-" + targetPage)) {
+        if(window.historyContinuation
+        && targetPage !== -1) {
+            var loc = "/my_history?continuation=" + window.historyContinuation
+            var pageNum = 0;
+            try {
+                pageNum = nlToArray(
+                    currentView.querySelectorAll(".videos-page")
+                ).length
+            }
+            catch(error) {}
+            loc += "&display_page=" + ((pageNum + 1) + (window.pageNumVisualOffset - 1 || 0))
+            location.href = loc;
+        } else if(window.historyContinuation
+        && window.pageNumVisualOffset !== -1) {
+            history.back()
+        }
+        return;
+    }
 
     // hide other pages
     nlToArray(
@@ -46,6 +76,9 @@ function switchPage(num) {
     var pString = "Page " + (targetPage + 1) + " - " + nlToArray(
         currentView.querySelectorAll(".videos-page")
     ).length
+    if(window.historyContinuation) {
+        pString = "Page " + ((targetPage + 1) + (window.pageNumVisualOffset - 1 || 0))
+    }
     // update page numbers
     document.querySelector("#yt2009-page-n1").innerHTML = pString;
     document.querySelector("#yt2009-page-n2").innerHTML = pString;
@@ -61,6 +94,31 @@ function switchPage(num) {
 
 // clear history
 function viewingHistoryClear() {
+    if(hasPchelperMarker) {
+        var a = confirm("Clear your entire viewing history?")
+        if(a) {
+            var r = new XMLHttpRequest();
+			r.open("GET", "/pchelper_get_clear_history_token")
+			r.send(null)
+			r.addEventListener("load", function(e) {
+				if(r.status >= 400) {
+                    alert("An error has occured clearing viewing history.")
+                    return;
+                }
+                var token = r.responseText;
+                r = new XMLHttpRequest();
+				r.open("POST", "/pchelper_history_remove")
+				r.send(token)
+				r.addEventListener("load", function(e) {
+					setTimeout(function() {
+						location.href = location.href.replace("#", "")
+                                      + "?nc=" + Date.now()
+					}, 1000)
+				}, false)
+			}, false)
+        }
+        return;
+    }
     var c = "watch_history=; Path=/; expires=Fri, 31 Dec 2009 23:59:59 GMT"
     document.cookie = c;
     localStorage.watch_history = "[]"
@@ -159,7 +217,10 @@ if(window.localStorage) {
     var path = location.pathname.split("?")[0].split("&")[0]
     switch(path) {
         case "/my_favorites": {
-            storageObject = JSON.parse(localStorage.favorites)
+            try {
+				storageObject = JSON.parse(localStorage.favorites)
+			}
+			catch(error) {}
             if(storageObject[0] !== "PCHELPER_MANAGED") {
                 buildList()
             } else {
@@ -169,22 +230,45 @@ if(window.localStorage) {
             break;
         }
         case "/my_history": {
-            storageObject = JSON.parse(localStorage.watch_history)
-            buildList()
+            if(!hasPchelperMarker) {
+                storageObject = JSON.parse(localStorage.watch_history)
+                buildList()
+            }
             break;
         }
         case "/watch_queue":
         case "/my_quicklist": {
-            storageObject = JSON.parse(localStorage.quicklistVids || "[]")
-            if(!storageObject || storageObject.length == 0) {
-                setTimeout(function() {
-                    qlNoVidsShow()
-                }, 100)
-            } else {
-                var nv = document.getElementById("novids-template")
-                nv.parentNode.removeChild(nv)
+            var usesPchelper = (
+                document.cookie
+            && document.cookie.indexOf
+            && document.cookie.indexOf("watchlater_sync") !== -1
+            )
+            function onStorageObjectReady() {
+                if(!storageObject || storageObject.length == 0) {
+                    setTimeout(function() {
+                        qlNoVidsShow()
+                    }, 100)
+                } else {
+                    var nv = document.getElementById("novids-template")
+                    nv.parentNode.removeChild(nv)
+                }
+                buildList()
             }
-            buildList()
+            if(!usesPchelper) {
+                storageObject = JSON.parse(localStorage.quicklistVids || "[]")
+                onStorageObjectReady()
+            } else {
+                var pwr = new XMLHttpRequest();
+                pwr.open("GET", "/pchelper_wl?r=" + Math.random())
+                pwr.send(null)
+                pwr.addEventListener("load", function(e) {
+                    try {
+                        storageObject = JSON.parse(pwr.responseText)
+                    }
+                    catch(error) {storageObject = [];}
+                    onStorageObjectReady()
+                }, false)
+            }
             break;
         }
     }
@@ -221,8 +305,8 @@ if(window.localStorage) {
                     <input type="checkbox" class="checkbox" value="' + video.id + '" />\
                 </div>\
             </div>\
-            <div style="float: left; width: 120px;">\
-                <a href="/watch?v=' + video.id + '" class="video-thumb"><img src="' + fullThumbUrl + '"/></a>\
+            <div style="float: left; width: 124px;">\
+                <a href="/watch?v=' + video.id + '" class="video-thumb"><img src="' + fullThumbUrl + '" loading="lazy"/></a>\
                 <a href="/watch?v=' + video.id + '" class="title" style="display: block; color: #03c;">' + video.title + '</a>\
                 <div class="video-stats">\
                     ' + (video.views ? '<div class="video-stat' + (path == "/watch_queue" ? " hid" : "") + '"><span class="stat-views">' + viewPrefix + video.views + '</span></div>' : '') + '\
@@ -481,7 +565,7 @@ function show_playlist_localstorage(playlist) {
                 </td>\
                 <td id="heading-title" class="heading">\
                     <button title="" class="master-sprite"></button>\
-                    <a href="/watch?v=' + video.id + '" style="height: 40px;overflow: hidden;" rel="nofollow"><img src="' + fullThumbUrl + '"></a>\
+                    <a href="/watch?v=' + video.id + '" style="height: 40px;overflow: hidden;" rel="nofollow"><img src="' + fullThumbUrl + '" loading="lazy"></a>\
                     <a href="/watch?v=' + video.id + '" class="video-title">' + video.title + '</a>\
                 </td>\
                 <td id="heading-time" class="heading">\
@@ -524,7 +608,8 @@ if(pchelperFavPage) {
     pchelper_global_playlist_id = document.getElementById("pchelper-fav-id").innerHTML
 }
 
-if(document.querySelector("#playlist-btn-play")) {
+if(document.querySelector("#playlist-btn-play")
+&& document.querySelector("#playlist-btn-play").addEventListener) {
     document.querySelector("#playlist-btn-play")
     .addEventListener("click", function() {
         // request data
@@ -631,6 +716,10 @@ if(document.querySelector("#playlist-btn-play")) {
 
 // clear quicklist
 function quicklistClear() {
+    if(window.clearQuicklist) {
+        clearQuicklist()
+        return;
+    }
     localStorage.quicklistVids = "[]"
     location.reload()
 }
@@ -649,6 +738,10 @@ function removeSelectedFromQuicklist() {
     }
 
     // remove em
+    if(window.usesPchelper) {
+        removeFromQuicklist(videoIds, true)
+        return;
+    }
     var ql = JSON.parse(localStorage.quicklistVids)
     ql.forEach(function(vid) {
         if(videoIds.indexOf(vid.id) !== -1) {

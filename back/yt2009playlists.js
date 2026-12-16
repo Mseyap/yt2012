@@ -8,12 +8,55 @@ const doodles = require("./yt2009doodles")
 const language = require("./language_data/language_engine")
 const utils = require("./yt2009utils")
 const mobileauths = require("./yt2009mobileauths")
-
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
 let cache = require("./cache_dir/playlist_cache_manager")
+const mobileflags = require("./yt2009mobileflags")
+const sabr = require("./yt2009sabr")
+function handleSabr(videoId, req) {
+    let flags = mobileflags.get_flags(req)
+    let urlFlags = mobileflags.url_flags(req)
+    if(flags.watch.includes("sabr")
+    || urlFlags.list.includes("sabr")) {
+        let qualities = ["720p", "480p", "360p", "240p", "144p"]
+        if(flags.watch.includes("sabr-nonhd")
+        || urlFlags.list.includes("sabr-nonhd")) {
+            qualities = ["480p", "360p", "240p", "144p"]
+        }
+        let sabrUrl = sabr.initPlaybackSession(
+            videoId, qualities
+        )
+        return {
+            "sabrUrl": sabrUrl,
+            "sabrUsesModdedApp": flags.watch.includes(
+                "sabr-uses-modded-app"
+            ) || urlFlags.list.includes("sabr-uses-modded-app")
+        }
+    }
+    return {"sabrUrl": false}
+}
+
+function splitEvery25(videoIds) {
+     // slice every 25 for data api requests
+    let twentyFives = []
+    let totalVidsAdded = 0;
+    let mult = 0;
+    while(totalVidsAdded <= videoIds.length) {
+        let temp = videoIds.slice(25 * mult, (25 * mult) + 25)
+        twentyFives.push(temp)
+        totalVidsAdded += 25
+        mult++
+    }
+    twentyFives = twentyFives.filter(s => {
+        return s.length >= 1
+    })
+    return twentyFives
+}
 
 module.exports = {
     "innertube_get_data": function(id, callback) {
-        fetch(`https://www.youtube.com/youtubei/v1/browse?prettyPrint=false`, {
+        fetch(`${hostname}/youtubei/v1/browse?prettyPrint=false`, {
             "headers": constants.headers,
             "referrer": `https://www.youtube.com/`,
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -95,6 +138,14 @@ module.exports = {
             )
         }
 
+        if(req.headers.cookie
+        && req.headers.cookie.includes("exp_turbocharge")) {
+            code = code.replace(
+                `<!--yt2009_tc_tweaks-->`,
+                yt2009templates.turbochargeJSIncludes
+            )
+        }
+
         code = code.replace(`<!--yt2009_video_entries-->`, videos_html)
         code = doodles.applyDoodle(code, req)
         code = language.apply_lang_to_code(code, req)
@@ -102,7 +153,9 @@ module.exports = {
         return code;
     },
 
-    "parsePlaylist": function(playlistId, callback, sourceVideo, resetCache) {
+    "parsePlaylist": function(
+        playlistId, callback, sourceVideo, resetCache, skipDataApi
+    ) {
         if((playlistId.startsWith("RD") && sourceVideo)
         || (sourceVideo && playlistId.includes("-YT2009_FORCENEXT"))) {
             playlistId = playlistId.replace("-YT2009_FORCENEXT", "")
@@ -134,8 +187,11 @@ module.exports = {
                 let playlistArray = r.contents.twoColumnBrowseResultsRenderer
                                      .tabs[0].tabRenderer.content
                                      .sectionListRenderer.contents[0]
-                                     .itemSectionRenderer.contents[0]
-                                     .playlistVideoListRenderer.contents
+                                     .itemSectionRenderer.contents
+                if(playlistArray[0]
+                && playlistArray[0].playlistVideoListRenderer) {
+                    playlistArray = playlistArray[0].playlistVideoListRenderer.contents
+                }
                 // metadata
                 let primarySidebar = r.sidebar.playlistSidebarRenderer.items[0]
                                       .playlistSidebarPrimaryInfoRenderer
@@ -202,10 +258,35 @@ module.exports = {
                         catch(error){console.log(error)}
                         return;
                     }
+                    if(video.lockupViewModel) {
+                        let v = viewmodelParse(video)
+                        if(!v.badges || !v.badges.includes("BADGE_MEMBERS_ONLY")) {
+                            videoList.videos.push(v)
+                        }
+                        return;
+                    }
+                    if(video.continuationItemViewModel) {
+                        try {
+                            let vmc = video.continuationItemViewModel
+                                           .continuationCommand
+                                           .innertubeCommand
+                                           .continuationCommand.token
+                            videoList.firstContinuation = vmc
+                        }
+                        catch(error){}
+                        return;
+                    }
                     if(!video.playlistVideoRenderer) return;
                     video = video.playlistVideoRenderer
                     if((video.videoInfo && !video.videoInfo.runs)
                     || (!video.videoInfo)) return; //skip members-only?
+                    
+                    if(!video.shortBylineText) {
+                        video.shortBylineText = {
+                            "runs": [{"text": ""}]
+                        }
+                    }
+
                     videoList.videos.push({
                         "id": video.videoId,
                         "title": video.title.runs[0].text,
@@ -235,8 +316,50 @@ module.exports = {
                     })
                 })
 
-                cache.write(playlistId, JSON.parse(JSON.stringify(videoList)))
-                callback(cache.read()[playlistId])
+                function sendVideos() {
+                    cache.write(
+                        playlistId, JSON.parse(JSON.stringify(videoList))
+                    )
+                    callback(videoList)
+                }
+
+                if(config.data_api_key && !skipDataApi) {
+                    let videoIds = videoList.videos.map(s => {
+                        return s.id
+                    })
+
+                    // slice every 25 for data api requests
+                    let twentyFives = splitEvery25(videoIds)
+                    let setsCompleted = 0;
+                    twentyFives.forEach(videoSet => {
+                        utils.dataApiBulk(videoSet, [
+                            "title", "viewCount"
+                        ], (d) => {
+                            if(d) {
+                                for(let id in d) {
+                                    if(d[id]
+                                    && d[id].viewCount
+                                    && d[id].title) {
+                                        let i = videoIds.indexOf(id)
+                                        videoList.videos[i].views = parseInt(
+                                            d[id].viewCount
+                                        )
+                                        videoList.videos[i].title = d[id].title
+                                    }
+                                }
+                            }
+                            setsCompleted++
+                            if(setsCompleted >= twentyFives.length) {
+                                sendVideos()
+                            }
+                        })
+                    })
+                    if(twentyFives.length == 0) {
+                        sendVideos()
+                    }
+                } else {
+                    sendVideos()
+                }
             })
         }
     },
@@ -244,11 +367,6 @@ module.exports = {
     "create_cpb_xml": function(req, res) {
         res.set("content-type", "application/atom+xml")
         let compatAuth = false;
-        if((req.headers.referer && req.headers.referer.includes(".swf"))
-        || (req.headers["user-agent"]
-        && req.headers["user-agent"].includes("Shockwave Flash"))) {
-            compatAuth = true;
-        }
         if(!compatAuth && !mobileauths.isAuthorized(req, res, "feed")) return;
         let id = req.originalUrl.split("playlists/")[1].split("?")[0]
         let xmlResponse = ""
@@ -282,7 +400,9 @@ module.exports = {
             )
             let videoIndex = 1;
             (data.videos || []).forEach(video => {
-                xmlResponse += yt2009templates.cpbVideo(video, videoIndex)
+                xmlResponse += yt2009templates.cpbVideo(
+                    video, videoIndex, handleSabr(video.id, req)
+                )
                 videoIndex += 1
             })
             xmlResponse += `
@@ -334,7 +454,7 @@ module.exports = {
         let playlistId = ""
         let type = validDisplayTypes.includes(req.query.type)
                    ? req.query.type : validDisplayTypes[0];
-        fetch(`https://www.youtube.com/youtubei/v1/browse?prettyPrint=false`, {
+        fetch(`${hostname}/youtubei/v1/browse?prettyPrint=false`, {
             "headers": constants.headers,
             "referrer": `https://www.youtube.com/`,
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -345,6 +465,11 @@ module.exports = {
             "method": "POST",
             "mode": "cors"
         }).then(r => {r.json().then(r => {
+            let additionalFetchesRequired = 0;
+            let additionalFetchesCompleted = 0;
+            if(config.data_api_key) {
+                additionalFetchesRequired++
+            }
             let itemHTML = ``
             let items = []
             try {
@@ -396,6 +521,9 @@ module.exports = {
                     }
                 }
             }
+            let videoIds = []
+            let videos = []
+            let continuation = null;
             items.forEach(i => {
                 if(i.playlistVideoRenderer) {
                     try {
@@ -417,7 +545,11 @@ module.exports = {
                             "uploaderUrl": "/channel/" + authorId,
                             "title": i.title.runs[0].text
                         }
-                        renderVideo(parsedItem)
+                        videoIds.push(i.videoId)
+                        videos.push(parsedItem)
+                        if(additionalFetchesRequired == 0) {
+                            renderVideo(parsedItem)
+                        }
                     }
                     catch(error){}
                 } else if(i.continuationItemRenderer) {
@@ -426,18 +558,84 @@ module.exports = {
                                      .continuationEndpoint
                                      .continuationCommand
                                      .token;
-                        renderContinuation(token)
+                        if(additionalFetchesRequired == 0) {
+                            renderContinuation(token)
+                        } else {
+                            continuation = token;
+                        }
+                    }
+                    catch(error){}
+                } else if(i.lockupViewModel) {
+                    let v = viewmodelParse(i)
+                    if(!v.badges || !v.badges.includes("BADGE_MEMBERS_ONLY")) {
+                        videoIds.push(v.id)
+                        videos.push(v)
+                        if(additionalFetchesRequired == 0) {
+                            renderVideo(v)
+                        }
+                    }
+                } else if(i.continuationItemViewModel) {
+                    try {
+                        let token = i.continuationItemViewModel
+                                     .continuationCommand
+                                     .innertubeCommand
+                                     .continuationCommand.token
+                        if(additionalFetchesRequired == 0) {
+                            renderContinuation(token)
+                        } else {
+                            continuation = token;
+                        }
                     }
                     catch(error){}
                 }
             })
 
-            res.send(language.apply_lang_to_code(itemHTML, req))
+            function renderFromParsedVLIST() {
+                videoIndex = 1;
+                videos.forEach(v => {
+                    renderVideo(v)
+                })
+                if(continuation) {
+                    renderContinuation(continuation)
+                }
+                res.send(language.apply_lang_to_code(itemHTML, req))
+            }
+
+            if(config.data_api_key) {
+                let twentyFives = splitEvery25(videoIds)
+                let setsCompleted = 0;
+                twentyFives.forEach(videoSet => {
+                    utils.dataApiBulk(videoSet, ["title"], (d) => {
+                        if(d) {
+                            for(let id in d) {
+                                if(d[id]
+                                && d[id].title) {
+                                    let i = videoIds.indexOf(id)
+                                    videos[i].title = d[id].title
+                                }
+                            }
+                        }
+                        setsCompleted++
+                        if(setsCompleted >= twentyFives.length) {
+                            additionalFetchesCompleted++
+                            if(additionalFetchesCompleted >= additionalFetchesRequired) {
+                                renderFromParsedVLIST()
+                            }
+                        }
+                    })
+                })
+                if(twentyFives.length == 0) {
+                    renderFromParsedVLIST()
+                }
+            }
+            if(additionalFetchesRequired == 0) {
+                res.send(language.apply_lang_to_code(itemHTML, req))
+            }
         })})
     },
 
     "nextAsPlaylist": function(playlistId, callback, sourceVideo) {
-        fetch(`https://www.youtube.com/youtubei/v1/next`, {
+        fetch(`${hostname}/youtubei/v1/next`, {
             "headers": constants.headers,
             "referrer": `https://www.youtube.com/`,
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -485,10 +683,122 @@ module.exports = {
                         catch(error) {console.log(error)}
                     }
                 })
-                callback({"videos": vids})
+                if(config.data_api_key) {
+                    let videoIds = vids.map(s => {
+                        return s.id
+                    })
+                    let twentyFives = splitEvery25(videoIds)
+                    let setsCompleted = 0;
+                    twentyFives.forEach(videoSet => {
+                        utils.dataApiBulk(videoSet, ["title"], (d) => {
+                            if(d) {
+                                for(let id in d) {
+                                    if(d[id]
+                                    && d[id].title) {
+                                        let i = videoIds.indexOf(id)
+                                        vids[i].title = d[id].title
+                                    }
+                                }
+                            }
+                            setsCompleted++
+                            if(setsCompleted >= twentyFives.length) {
+                                callback({"videos": vids})
+                            }
+                        })
+                    })
+                } else {
+                    callback({"videos": vids})
+                }
             } else {
                 callback(false)
             }
         })})
+    }
+}
+
+function viewmodelParse(video) {
+    // viewmodel parsing (jun 26)
+    video = video.lockupViewModel
+    let id = video.contentId;
+    let m = video.metadata.lockupMetadataViewModel
+    let title = m.title.content
+    let thumbnail = "http://i.ytimg.com/vi/"
+                  + id + "/hqdefault.jpg"
+    let metadataRows = []
+    let uploaderId = ""
+    let uploaderName = ""
+    let badges = []
+    m.metadata.contentMetadataViewModel.metadataRows
+    .forEach(r => {
+        if(r.metadataParts && r.metadataParts.forEach) {
+            r.metadataParts.forEach(p => {
+                if(p.text && p.text.content) {
+                    metadataRows.push(p.text.content)
+                }
+                if(p.text && p.text.commandRuns) {
+                    uploaderName = p.text.content
+                    let r = p.text.commandRuns[0]
+                    if(r
+                    && r.onTap
+                    && r.onTap.innertubeCommand) {
+                        try {
+                            uploaderId = r.onTap
+                                        .innertubeCommand
+                                        .browseEndpoint
+                                        .browseId;
+                        }
+                        catch(error){}
+                    }
+                }
+            })
+        } else if(r.badges && r.badges.forEach) {
+            r.badges.forEach(b => {
+                badges.push((
+                    b && b.badgeViewModel && b.badgeViewModel.badgeStyle
+                ))
+            })
+        }
+    })
+    if(metadataRows.length == 3) {
+        metadataRows.shift()
+    }
+    let viewCount = metadataRows.filter(s => {
+        return !(s.includes(" ago"))
+    })[0] || ""
+    if(viewCount) {
+        let tl = viewCount.toLowerCase()
+        if(tl.includes("k") || tl.includes("m") || tl.includes("b")) {
+            viewCount = utils.approxSubcount(viewCount)
+        }
+    }
+    let time = ""
+    try {
+        let os = video.contentImage.thumbnailViewModel
+                 .overlays
+        if(os && os.forEach) {
+            os.forEach(o => {
+                if(o
+                && o.thumbnailBottomOverlayViewModel) {
+                    o.thumbnailBottomOverlayViewModel
+                    .badges.forEach(b => {
+                        b = b.thumbnailBadgeViewModel
+                        time = b.text
+                    })
+                }
+            })
+        }
+    }
+    catch(error) {console.log(error)}
+    return {
+        "id": id,
+        "title": title,
+        "thumbnail": thumbnail,
+        "uploaderName": uploaderName,
+        "uploaderUrl": uploaderId
+                     ? "/channel/" + uploaderId : "",
+        "uploaderId": uploaderId,
+        "time": time,
+        "views": viewCount,
+        "badges": badges
     }
 }

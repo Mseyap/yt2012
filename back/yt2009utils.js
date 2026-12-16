@@ -1,5 +1,7 @@
 const fetch = require("node-fetch")
 const https = require("https")
+const zlib = require("zlib")
+const net = require("net")
 const constants = require("./yt2009constants.json")
 const yt2009exports = require("./yt2009exports")
 const fs = require("fs")
@@ -16,15 +18,24 @@ const androidHeaders = {"headers": {
     "content-type": "application/json",
     "cookie": "",
     "x-goog-authuser": "0",
-    "user-agent": "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+    "user-agent": "com.google.android.youtube/21.16.256 (Linux; U; Android 14) gzip"
 }}
 const wlist = /discord.gg|tiktok|tik tok|pre-vevo|2023|lnk.to|official hd video|smarturl/gui
-let ip_uses_flash = []
+let ip_embed_cmpl = {}
 let ratelimitData = {}
 let ytConfigData = false;
 const playerResponsePb = require("./proto/android_player_pb")
+const sabrPb = require("./proto/sabr_pb")
+const yt2009pot = require("./yt2009pot")
+let playerParams = "YAHIAQG4BAHwBAH4BAGiBhUBO2AyIiLNmoS-Uloagnd1K2d5DPegCAE"
 let fmodeCommunityPictureIds = {}
 let wyjebaData = {}
+let syncComments = {}
+const hostname = config.alt_hostname
+               ? `https://youtubei.googleapis.com`
+               : `https://www.youtube.com`
+let validationData = {}
+let turbochargeProcessPulls = {}
 
 let downloadRetryMax = 5;
 if(config.dl_max_retry && !isNaN(parseInt(config.dl_max_retry))) {
@@ -183,7 +194,10 @@ module.exports = {
                         "time": comment_flags.includes("fake_comment_dates")
                                 ? gen_fake_date()
                                 : m.properties.publishedTime,
-                        "likes": this.approxSubcount(m.toolbar.likeCountA11y),
+                        "likes": this.approxSubcount(
+                            (m.toolbar.likeCountA11y
+                            && m.toolbar.likeCountA11y.split(" ")[0])
+                        ),
                         "pinned": (i == 0 && firstPinned),
                         "commentId": m.properties.commentId,
                         "r": repliesData,
@@ -192,6 +206,44 @@ module.exports = {
                         )
                     })
                     i++
+                } else if(m.payload
+                && m.payload.commentSurfaceEntityPayload) {
+                    m = m.payload.commentSurfaceEntityPayload
+                    let id = Buffer.from(this.base64FromUrl(m.key), "base64")
+                                   .toString().slice(2)
+                    let chars = []
+                    let i = 0;
+                    while(id.charCodeAt(i) > 32
+                    && id.charCodeAt(i) < 124
+                    && id.charAt(i) !== "/") {
+                        chars.push(id.charAt(i))
+                        i++
+                    }
+                    id = chars.join("").split("/")[0]
+                    let commentIndex = comments.indexOf(comments.filter(s => {
+                        return s.commentId == id
+                    })[0])
+                    if(commentIndex >= 0) {
+                        // this one
+                        if(m.imageAttachmentViewModel) {
+                            try {
+                                let a = m.imageAttachmentViewModel
+                                         .commentImageAttachmentViewModel;
+                                let url = a.image.sources[0].url
+                                comments[commentIndex].attachmentUrl = url
+                            }
+                            catch(error){console.log(error)}
+                        }
+                        if(m.voiceReplyContainerViewModel) {
+                            try {
+                                let v = m.voiceReplyContainerViewModel
+                                         .voiceReplyContainerViewModel
+                                         .transcriptText.content
+                                comments[commentIndex].voiceReplyTranscript = v
+                            }
+                            catch(error){console.log(error)}
+                        }
+                    }
                 }
             })
 
@@ -407,7 +459,9 @@ module.exports = {
                 result = result.videoRenderer
                 let uploadDate = ""
                 try {
-                    uploadDate = result.publishedTimeText.simpleText
+                    uploadDate = this.backportDate(
+						result.publishedTimeText.simpleText
+					)
                 }
                 catch(error) {}
                 let description = ""
@@ -473,7 +527,11 @@ module.exports = {
                     }
 
                     let time = ""
-                    let viewCount = result.viewCountText.simpleText
+                    let viewCount = ""
+                    if(result.viewCountText
+                    && result.viewCountText.simpleText) {
+                        viewCount = result.viewCountText.simpleText
+                    }
 
                     if(result.lengthText && result.lengthText.simpleText) {
                         time = result.lengthText.simpleText
@@ -483,7 +541,9 @@ module.exports = {
 
                     if(resultType == "live-video") {
                         time = "LIVE"
-                        viewCount = result.viewCountText.runs[0].text + " views"
+                        try {viewCount = result.viewCountText.runs[0].text + " views"}
+                        catch(error){}
+                        uploadDate = ""
                     }
 
                     // add video
@@ -696,6 +756,12 @@ module.exports = {
                     if(useRedir && word.includes("//www.youtube.com/")) {
                         word = word.replace("http://www.youtube.com", "")
                         word = word.replace("https://www.youtube.com", "")
+                    } else if(useRedir && word.includes("//youtu.be")) {
+                        word = word.replace("http://youtu.be", "")
+                        word = word.replace("https://youtu.be", "")
+                    } else if(useRedir && word.includes("//youtube.com")) {
+                        word = word.replace("http://youtube.com", "")
+                        word = word.replace("https://youtube.com", "")
                     }
                     descriptionMarkedup += 
                     "<a href=\"" + word + "\" target=\"_blank\">"
@@ -714,7 +780,7 @@ module.exports = {
         if(link.startsWith("//")) {
             link = link.replace("//", "https://")
         }
-        let fname = link.split("/")[link.split("/").length - 1]
+        let fname = link.split("/")[link.split("/").length - 1].split("?")[0]
         if(banner) {
             fname = banner + "_banner"
         }
@@ -724,7 +790,7 @@ module.exports = {
                 "headers": constants.headers
             }).then(r => {
                 r.buffer().then(buffer => {
-                    fs.writeFileSync(`../assets/${fname}.png`, buffer)
+                    fs.writeFile(`../assets/${fname}.png`, buffer, () => {})
                 })
             }).catch(e => {
                 devlog("googleusercontent load fail! trying ggpht")
@@ -732,7 +798,7 @@ module.exports = {
                     "headers": constants.headers
                 }).then(r => {
                     r.buffer().then(buffer => {
-                        fs.writeFileSync(`../assets/${fname}.png`, buffer)
+                        fs.writeFile(`../assets/${fname}.png`, buffer, () => {})
                     })
                 }).catch(e => {
                     devlog("attempt 2 of loading user avatar fail!", link)
@@ -749,8 +815,9 @@ module.exports = {
             fetch(banner, {
                 "headers": constants.headers
             }).then(r => {r.buffer().then(buffer => {
-                fs.writeFileSync(`../assets/${banner_fname}.png`, buffer)
-                execDominantColor()
+                fs.writeFile(`../assets/${banner_fname}.png`, buffer, () => {
+                    execDominantColor()
+                })
             })})
         } else {
             execDominantColor()
@@ -791,23 +858,6 @@ module.exports = {
         }
         catch(error) {}
 
-        // limited nontoken access for flash
-        // initially put it in iirc for some warp endpoint??
-        // will probably revamp/remove in the future
-        if(req.headers["user-agent"] == "Shockwave Flash"
-        && !ip_uses_flash[req.ip]) {
-            ip_uses_flash[req.ip] = 1
-        }
-        if(req.headers["user-agent"] == "Shockwave Flash"
-        && ip_uses_flash[req.ip] <= 20) {
-            tr = true;
-            ip_uses_flash[req.ip]++;
-
-            setTimeout(function() {
-                ip_uses_flash[req.ip]--;
-            }, 120000)
-        }
-
         // embed endpoints
         let embed_endpoints_whitelist = [
             "/timedtext",
@@ -818,8 +868,15 @@ module.exports = {
         if((req.headers["referrer"] || "").includes("embed/")
         && req.headers["is-embed"]) {
             embed_endpoints_whitelist.forEach(endpoint => {
-                if(req.originalUrl.includes(endpoint)) {
+                if(req.originalUrl.includes(endpoint)
+                && !ip_embed_cmpl[this.getIP(req)]) {
                     tr = true;
+                    if(!ip_embed_cmpl[this.getIP(req)]) {
+                        ip_embed_cmpl[this.getIP(req)] = 1;
+                        setTimeout(() => {
+                            ip_embed_cmpl[this.getIP(req)] = 0;
+                        }, 10000)
+                    }
                 }
             })
         }
@@ -974,9 +1031,7 @@ module.exports = {
     },
 
     "channelGetSectionByParam": function(browseId, param, callback) {
-        fetch(`https://www.youtube.com/youtubei/v1/browse?key=${
-            yt2009exports.read().api_key
-        }`, {
+        fetch(`${hostname}/youtubei/v1/browse?prettyPrint=false`, {
             "headers": constants.headers,
             "referrer": "https://www.youtube.com/",
             "referrerPolicy": "strict-origin-when-cross-origin",
@@ -1262,14 +1317,27 @@ module.exports = {
         let testF18 = this.testF18;
         let downloadInParts_file = this.downloadInParts_file;
         let funcRef = this.saveMp4_android;
+
+        if(!quality) {
+            quality = "360p"
+        }
+
+        let fname = `${id}-${quality}`
+        if(quality == "360p") {
+            fname = id;
+        }
         
-        function parseResponse(r) {
+        function parseResponse(r, fname) {
             // parse formats
             if(!r.streamingData) {
                 callback(false)
                 yt2009exports.updateFileDownload(fname, 2)
                 return;
             }
+			let downloadingPrivateVideo = (
+				r.videoDetails
+			 && r.videoDetails.isPrivate
+			);
             let qualities = {}
             let h264DashAudioUrl;
             // prefer nondash formats
@@ -1285,6 +1353,7 @@ module.exports = {
             if(!r.streamingData.adaptiveFormats) {
                 r.streamingData.adaptiveFormats = []
             }
+            let sabrEnforced = false;
             r.streamingData.adaptiveFormats.forEach(q => {
                 if(q.mimeType.includes("audio/mp4")) {
                     if(q.isOriginal !== null && q.isOriginal !== undefined
@@ -1302,10 +1371,48 @@ module.exports = {
                 && !qualities[q.qualityLabel]) {
                     q.dash = true;
                     qualities[q.qualityLabel] = q;
+                    if(!q.url) {
+                        sabrEnforced = true;
+                    }
                 }
             })
+
+            if(sabrEnforced
+            && quality
+            && (quality !== "360p"
+            || (quality == "360p"
+            && !(r.streamingData
+            && r.streamingData.formats
+            && r.streamingData.formats[0]
+            && r.streamingData.formats[0].url)))) {
+                if(config.env == "dev") {
+                    console.log(`[${id}] sabr enforced! using sabr downloader`)
+                }
+                yt2009exports.read().sabrMirror.download(id, quality, (c) => {
+                    if(c) {
+                        callback(c.replace("/assets/", ""))
+                    } else {
+                        callback(false)
+                    }
+                    yt2009exports.extendWrite(
+                        "verboseDownloadProgress", fname, "DONE"
+                    )
+                    yt2009exports.updateFileDownload(fname, 2)
+                })
+                return;
+            }
+
             if(audioFormats.length > 0) {
                 audioFormats = audioFormats.sort((a, b) => b.bitrate - a.bitrate)
+            }
+            let hasOriginalSeparation = !!(audioFormats.filter(s => {
+                return s&&s.isOriginal
+            })[0])
+            if(hasOriginalSeparation) {
+                // use only original audio for dash downloader
+                audioFormats = audioFormats.filter(s => {
+                    return s&&s.isOriginal
+                })
             }
             if(audioFormats[0]) {
                 h264DashAudioUrl = audioFormats[0].url
@@ -1352,24 +1459,6 @@ module.exports = {
                                 callback(result)
                             }), false, quality, rp)
                             return;
-                            downloadInParts_file(
-                                h264DashAudioUrl,
-                                audioFile,
-                                (f) => {
-                                    if(feedback !== "RETRY") {
-                                        audioDownloadDone = true;
-                                        if(audioDownloadDone
-                                        && videoDownloadDone) {
-                                            onFormatsDone()
-                                        }
-                                    } else {
-                                        callback(false)
-                                        return;
-                                    }
-                                },
-                                true
-                            )
-                            return;
                         }
                         audioDownloadDone = true;
                         if(audioDownloadDone && videoDownloadDone) {
@@ -1392,6 +1481,11 @@ module.exports = {
                             "../assets/" + fname + ".mp4",
                             ((feedback) => {
                                 callback(`${fname}.mp4`)
+								if(downloadingPrivateVideo) {
+									yt2009exports.extendWrite(
+										"players", id, null
+									)
+								}
                                 yt2009exports.updateFileDownload(`${fname}`, 2)
                             }),
                             fname
@@ -1428,37 +1522,22 @@ module.exports = {
                 return;
             }
 
-            downloadInParts_file(
-                qualities[quality].url,
-                "../assets/" + id + "-temp-" + quality + ".mp4",
-                ((feedback) => {
-                    if(feedback == "RETRY") {
-                        devlog("RETRY dash video download")
-                        downloadInParts_file(
-                            qualities[quality].url,
-                            "../assets/" + id + "-temp-" + quality + ".mp4",
-                            ((feedback) => {
-                                devlog("retry status: " + feedback)
-                                if(feedback !== "RETRY") {
-                                    videoDownloadDone = true;
-                                    if(audioDownloadDone || !downloadAudio) {
-                                        onFormatsDone()
-                                    }
-                                } else {
-                                    callback(false)
-                                }
-                            }),
-                            fname
-                        )
-                        return;
-                    }
-                    videoDownloadDone = true;
-                    if(audioDownloadDone || !downloadAudio) {
-                        onFormatsDone()
-                    }
-                }),
-                fname
-            )
+            if(qualities[quality].url) {
+                downloadInParts_file(
+                    qualities[quality].url,
+                    "../assets/" + id + "-temp-" + quality + ".mp4",
+                    ((feedback) => {
+                        if(feedback == "RETRY") {
+                            devlog("adaptive 403")
+                        }
+                        videoDownloadDone = true;
+                        if(audioDownloadDone || !downloadAudio) {
+                            onFormatsDone()
+                        }
+                    }),
+                    fname
+                )
+            }
 
             // merge formats once both are ready
             function onFormatsDone() {
@@ -1527,17 +1606,8 @@ module.exports = {
         }
 
         if(existingPlayer) {
-            parseResponse(existingPlayer)
+            parseResponse(existingPlayer, fname)
             return;
-        }
-
-        if(!quality) {
-            quality = "360p"
-        }
-
-        let fname = `${id}-${quality}`
-        if(quality == "360p") {
-            fname = id;
         }
 
         if(yt2009exports.getStatus(fname)) {
@@ -1552,12 +1622,10 @@ module.exports = {
             "verboseDownloadProgress", fname, {"state": "STARTED"}
         )
 
-        if(yt2009exports.read().players[id]) {
+        if(yt2009exports.read().players[id]
+        && !yt2009exports.read().players[id].turbochargePartial) {
             devlog(`using cached streamingdata for ${id} download`)
-            parseResponse(yt2009exports.read().players[id])
-            /*setTimeout(() => {
-                yt2009exports.delete("players", id)
-            }, 200)*/
+            parseResponse(yt2009exports.read().players[id], fname)
             return;
         }
 
@@ -1574,14 +1642,16 @@ module.exports = {
             rHeaders["x-goog-visitor-id"] = yt2009exports.read().visitor
         }
 
-        if(config.wyjeba_typu_onesie) {
+        if(config.wyjeba_typu_onesie
+        || yt2009exports.read().session_use_onesie) {
             this.wyjebaTypuOnesie(id, (data) => {
-                parseResponse(data)
+                parseResponse(data, fname)
             })
             return;
         }
 
-        const formatRequestMode = (!this.isUnsupportedNode() ? "protobuf" : "json")
+        const formatRequestMode = "json"
+        //(!this.isUnsupportedNode() ? "protobuf" : "json")
 
         if(formatRequestMode == "protobuf") {
             rHeaders["content-type"] = "application/x-protobuf"
@@ -1593,77 +1663,301 @@ module.exports = {
                     "body": pbmsg,
                     "agent": this.createFetchAgent()
                 }).then(r => {r.buffer().then(b => {
-                    parseResponse(this.protoportPlayer(b))
+                    parseResponse(this.protoportPlayer(b), fname)
                 })})
             })
             return;
         }
 
-        fetch("https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8", {
-            "headers": rHeaders,
-            "referrer": "https://www.youtube.com/watch?v=" + id,
-            "referrerPolicy": "origin-when-cross-origin",
-            "body": JSON.stringify({
-                "context": {
-                "client": {
-                    "hl": "en",
-                    "clientName": "ANDROID",
-                    "clientVersion": "20.51",
-                    "mainAppWebInfo": {
-                        "graftUrl": "/watch?v=" + id
-                    }
-                }
-                },
-                "videoId": id,
-                "racyCheckOk": true,
-                "contentCheckOk": true
-            }),
-            "method": "POST",
-            "mode": "cors",
-            "agent": this.createFetchAgent()
-        }).then(r => {r.json().then(r => {
-            parseResponse(r);
-        })})
+        this.pullBarePlayer(id, (r) => {
+            parseResponse(r, fname)
+        }, {"tryOldVersion": true})
     },
 
-    "pullBarePlayer": function(id, callback) {
-        if(config.wyjeba_typu_onesie) {
+    "pullBarePlayer": function(id, callback, extraSettings) {
+        if(config.wyjeba_typu_onesie
+        || yt2009exports.read().session_use_onesie) {
             this.wyjebaTypuOnesie(id, (data) => {
                 callback(data)
-            })
+            }, extraSettings)
             return;
         }
+        let VERSION = "21.16"
+        let VERSION_FULL = "21.16.256"
+        if(extraSettings && extraSettings.tryOldVersion) {
+            // last for non-sabr downloads
+            VERSION = "20.40"
+            VERSION_FULL = "20.40.00"
+        }
         let rHeaders = JSON.parse(JSON.stringify(constants.headers))
-        rHeaders["user-agent"] = "com.google.android.youtube/20.51.39 (Linux; U; Android 14) gzip"
+        rHeaders["cookie"] = null;
+        delete rHeaders["cookie"]
+        rHeaders["user-agent"] = "com.google.android.youtube/"
+                               + VERSION_FULL
+                               + " (Linux; U; Android 14) gzip"
+        if(yt2009exports.read().visitor) {
+            rHeaders["X-Goog-Visitor-Id"] = yt2009exports.read().visitor
+        }
         if(yt2009signin.needed() && yt2009signin.getData().yAuth) {
             let d = yt2009signin.getData().yAuth
             rHeaders.Authorization = `Bearer ${d}`
         }
-        fetch("https://www.youtube.com/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8", {
-            "headers": rHeaders,
-            "referrer": "https://www.youtube.com/watch?v=" + id,
-            "referrerPolicy": "origin-when-cross-origin",
-            "body": JSON.stringify({
-                "context": {
-                "client": {
-                    "hl": "en",
-                    "clientName": "ANDROID",
-                    "clientVersion": "20.51",
-                    "mainAppWebInfo": {
-                        "graftUrl": "/watch?v=" + id
+        let potBase64 = null;
+        if(yt2009exports.read().potBytes && yt2009exports.read().potKey) {
+            let pb = require("./proto/android_pot_pb")
+            let potMsg = new pb.potResult()
+            potMsg.setData(yt2009exports.read().potBytes)
+            potMsg.setToken(yt2009exports.read().potKey)
+            let potWrap = new pb.wrapper()
+            potWrap.setData(potMsg)
+            potBase64 = this.base64toUrl(
+                Buffer.from(potWrap.serializeBinary()).toString("base64")
+            );
+        }
+        let client = {
+            "hl": "en",
+            "clientName": "ANDROID",
+            "clientVersion": VERSION,
+            "deviceMake": "Google",
+            "deviceModel": "Android SDK built for x86",
+            "deviceCodename": "ranchu;",
+            "osName": "Android",
+            "osVersion": "14",
+            "gl": "US",
+            "timeZone": "Europe/Warsaw",
+            "screenDensityFloat": 1,
+            "screenHeightPoints": 2160,
+            "screenPixelDensity": 1,
+            "screenWidthPoints": 3840,
+            "utcOffsetMinutes": 60
+        }
+        if(extraSettings && extraSettings.highEndDevice) {
+            client.deviceMake = "Google"
+            client.deviceModel = "Pixel 9"
+            client.deviceCodename = "tegu"
+        }
+        let receivedPlayerResponse = false;
+        let reconstructFromUstreamer = this.reconstructFromUstreamer;
+        let markOriginalAudioFormats = this.markOriginalAudioFormats;
+        let usingD = (yt2009exports.read().d || client.clientName == "105")
+        function processPlayerResponse(r) {
+            if(receivedPlayerResponse) return;
+            receivedPlayerResponse = true;
+            try {
+                if(r.playabilityStatus
+                && r.playabilityStatus.status == "LOGIN_REQUIRED"
+                && r.playabilityStatus.reason
+                && r.playabilityStatus.reason.includes("inappropriate")
+                && client.clientName !== "105") {
+                    client.clientName = "105"
+                    client.clientVersion = "17.22"
+                    receivedPlayerResponse = false;
+                    usingD = true;
+                    requestPlayer()
+                    return;
+                }
+                if(r.responseContext && r.responseContext.visitorData) {
+                    let visitor = r.responseContext.visitorData
+                    devlog("received upgraded ANDROID visitor: " + visitor)
+                    yt2009exports.writeData("visitor", visitor)
+                    if(!yt2009exports.read().potgenTemporarilyTakenover
+                    && !yt2009signin.needed()) {
+                        yt2009pot.generatePo(visitor, (data) => {
+                            yt2009exports.writeData(
+                                "potBytes", data.encryptData
+                            )
+                            yt2009exports.writeData(
+                                "potKey", data.backup
+                            )
+                        }, true)
                     }
                 }
-                },
-                "videoId": id,
-                "racyCheckOk": true,
-                "contentCheckOk": true
-            }),
-            "method": "POST",
-            "mode": "cors",
-            "agent": this.createFetchAgent()
-        }).then(r => {r.json().then(r => {
+                if(r.adaptiveToReconstruct) {
+                    devlog("reconstruct start " + Date.now())
+                    r.streamingData.adaptiveFormats = reconstructFromUstreamer(
+                        r.playerConfig.mediaCommonConfig
+                         .mediaUstreamerRequestConfig
+                         .videoPlaybackUstreamerConfig
+                    )
+                    devlog("reco complete " + Date.now())
+                }
+                if(r.streamingData
+                && usingD) {
+                    r.streamingData.serverAbrStreamingUrl = null;
+                    r.streamingData.isD = true;
+                }
+                if(!r.streamingData || !r.streamingData.adaptiveFormats) {
+                    callback(r)
+                    return;
+                }
+                r = markOriginalAudioFormats(r)
+            }
+            catch(error) {console.log(error)}
             callback(r);
-        })})
+        }
+        let createFetchAgent = this.createFetchAgent
+        if(yt2009exports.read().d) {
+            playerParams = yt2009exports.read().dkey
+        }
+        let fullBody = {
+            "context": {
+                "client": client
+            },
+            "videoId": id,
+            "racyCheckOk": true,
+            "contentCheckOk": true,
+            "params": playerParams,
+            "serviceIntegrityDimensions": {
+                "poToken": potBase64
+            }
+        }
+        function requestPlayer(isRetry) {
+            if(extraSettings && extraSettings.perfMode
+            && !isRetry) {
+                // turbocharge: save around 15ms per received response
+                // by requesting only required parts
+                let isBlocked = false;
+                let pullId = false;
+                if(extraSettings.turbochargeSession) {
+                    pullId = extraSettings.turbochargeSession + "/" + id
+                    if(turbochargeProcessPulls[pullId]) {
+                        isBlocked = true;
+                        devlog("pull blocked callback waiting")
+                        turbochargeProcessPulls[pullId].push(function(d) {
+                            processPlayerResponse(d)
+                            return;
+                        })
+                    } else {
+                        turbochargeProcessPulls[pullId] = []
+                    }
+                }
+                if(isBlocked) return;
+                rHeaders["host"] = "youtubei.googleapis.com"
+                rHeaders["referer"] = "https://www.youtube.com/watch?v=" + id
+                rHeaders["referer-policy"] = "origin-when-cross-origin"
+                rHeaders["mode"] = "cors"
+                rHeaders["accept-encoding"] = ""
+                let fields = [
+                    "streamingData.serverAbrStreamingUrl",
+                    "responseContext.visitorData",
+                    "playabilityStatus.status",
+                    "playabilityStatus.reason",
+                    "videoDetails",
+                    "playerConfig.mediaCommonConfig.mediaUstreamerRequestConfig",
+                    "captions.playerCaptionsTracklistRenderer.captionTracks",
+                    "storyboards"
+                ].join(",")
+                if(usingD) {
+                    fields += ",streamingData.adaptiveFormats"
+                }
+                let url = [
+                    "/youtubei/v1/player",
+                    "?prettyPrint=false",
+                    "&fields=" + fields
+                ]
+                let preq = https.request({
+                    "host": yt2009exports.read().youtubeIp,
+                    "port": 443,
+                    "servername": "youtubei.googleapis.com",
+                    "headers": rHeaders,
+                    "method": "POST",
+                    "path": url.join(""),
+                    "agent": createFetchAgent()
+                }, (pres) => {
+                    let data = Buffer.from("")
+                    pres.on("data", (d) => {
+                        data = Buffer.concat([data, d])
+                    });
+                    pres.on("end", () => {
+                        if(pres.headers["content-encoding"]
+                        && pres.headers["content-encoding"].includes("gzip")) {
+                            data = zlib.gunzipSync(data)
+                        }
+                        let d = JSON.parse(data.toString())
+                        d.turbochargePartial = true;
+                        if(!usingD) {
+                            d.adaptiveToReconstruct = true;
+                        }
+                        let waitCallback = false;
+                        function callbackToWaiters() {
+                            if(waitCallback) return true;
+                            if(pullId && turbochargeProcessPulls[pullId]) {
+                                devlog("callbacktowaiters success")
+                                turbochargeProcessPulls[pullId].forEach(c => {
+                                    c(d)
+                                })
+                                waitCallback = true;
+                                turbochargeProcessPulls[pullId] = null;
+                                delete turbochargeProcessPulls[pullId]
+                            }
+                        }
+                        if(!turbochargeProcessPulls[pullId]) {
+                            // maybe player too fast, check for 1s
+                            // if pending player to avoid requesting twice
+                            let l = 0;
+                            let x = setInterval(() => {
+                                callbackToWaiters()
+                                if(waitCallback) {
+                                    clearInterval(x)
+                                    return;
+                                }
+                                l++
+                                if(l >= 100) {
+                                    // no
+                                    clearInterval(x)
+                                }
+                            }, 10)
+                        } else {
+                            callbackToWaiters()
+                        }
+                        processPlayerResponse(d)
+                    })
+                });
+                preq.write(JSON.stringify(fullBody))
+                preq.end();
+                return;
+            }
+            fetch(hostname + "/youtubei/v1/player?prettyPrint=false", {
+                "headers": rHeaders,
+                "referrer": "https://www.youtube.com/watch?v=" + id,
+                "referrerPolicy": "origin-when-cross-origin",
+                "body": JSON.stringify(fullBody),
+                "method": "POST",
+                "mode": "cors",
+                "agent": createFetchAgent()
+            }).then(r => {
+                if(r.status >= 400
+                && extraSettings
+                && extraSettings.tryOldVersion) {
+                    // old version dead
+                    // retry with current
+                    extraSettings.tryOldVersion = false;
+                    client.clientVersion = "21.16"
+                    rHeaders["user-agent"] = androidHeaders.headers["user-agent"]
+                    requestPlayer()
+                    return;
+                }
+                r.json().then(r => {
+                    processPlayerResponse(r)
+                })
+            })
+        }
+
+        this.getYtConfig((c) => {
+            try {
+                rHeaders["x-youtube-hot-hash-data"] = c.hotHashData || ""
+                rHeaders["x-youtube-cold-hash-data"] = c.coldHashData || ""
+            }
+            catch(error){}
+            requestPlayer();
+            setTimeout(() => {
+                if(!receivedPlayerResponse
+                && !(extraSettings && extraSettings.tryOldVersion)) {
+                    devlog("exceeding /player time, retrying")
+                    requestPlayer(true);
+                }
+            }, 500)
+        })
     },
 
     "downloadInParts_file": function(url, out, callback, metadata) {
@@ -1787,6 +2081,8 @@ module.exports = {
                                 .raw_language_data("en").relativeTimeRules
         }
 
+        baseString = this.backportDate(baseString)
+
         let timeValue = parseInt(baseString.split(" ")[0])
         
         let timeType = baseString.split(" ")[1].toLowerCase();
@@ -1823,6 +2119,58 @@ module.exports = {
         return resultText;
     },
 
+    "backportDate": function(relativeTime) {
+        if(!relativeTime) return "";
+		if(relativeTime.includes("minute")
+		|| relativeTime.includes("second")
+		|| relativeTime.includes("hour")
+		|| relativeTime.includes("day")
+		|| relativeTime.includes("week")
+		|| relativeTime.includes("month")
+		|| relativeTime.includes("year")) return relativeTime;
+		
+		// backport new youtube relative dates (e.g. 3d ago)
+		// to old format (3 days ago) -- may 2026
+		let w1 = relativeTime.split(" ")[0]
+		let timeValue = parseInt(w1)
+		if(timeValue.toString() !== w1) {
+			let timeType = w1.replace(/[0-9]/g, "")
+			switch(timeType) {
+                case "s": {
+                    timeText = "seconds"
+                    break;
+                }
+				case "m": {
+					timeType = "minutes"
+					break;
+				}
+				case "h": {
+					timeType = "hours"
+					break;
+				}
+				case "d": {
+					timeType = "days"
+					break;
+				}
+				case "w": {
+					timeType = "weeks"
+					break;
+				}
+				case "mo": {
+					timeType = "months"
+					break;
+				}
+				case "y": {
+					timeType = "years"
+					break;
+				}
+			}
+			return timeValue + " " + timeType + " ago"
+		}
+		return relativeTime;
+		
+	},
+
     "playnavViewCount": function(views, language) {
         let lang = require("./language_data/language_engine")
                        .raw_language_data(language);
@@ -1839,6 +2187,8 @@ module.exports = {
         let year = current.getFullYear()
         let month = current.getMonth()
         let day = current.getDate()
+
+        relativeTime = this.backportDate(relativeTime)
 
         if(relativeTime.includes("year")) {
             year -= parseInt(relativeTime.split(" ")[0])
@@ -1864,20 +2214,23 @@ module.exports = {
     },
 
     "approxSubcount": function(count) {
+        if(!count) return 0;
         let c = parseInt(count);
-        if(count.includes("K")) {
+        if(count.toLowerCase().includes("k")) {
             c = c * 1000;
         }
-        if(count.includes("M")) {
+        if(count.toLowerCase().includes("m")) {
             c = c * 1000000;
         }
-        if(count.includes("B")) {
+        if(count.toLowerCase().includes("b")) {
             c = c * 1000000000;
         }
         return c;
     },
 
     "exp_related_keyword": function(tags, title) {
+        if(!tags && !title) return "";
+
         // have video data, get related with exp_related
         let lookup_keyword = ""
 
@@ -2088,15 +2441,9 @@ module.exports = {
         return displayDates
     },
     "latestCustomComments": function(limit) {
-        let comments = {}
-        if(fs.existsSync("./cache_dir/comments.json")) {
-            comments = JSON.parse(
-                fs.readFileSync("./cache_dir/comments.json").toString()
-            )
-        }
         let commentsA = []
-        for(let i in comments) {
-            comments[i].forEach(comment => {
+        for(let i in syncComments) {
+            syncComments[i].forEach(comment => {
                 if(!comment.time) return;
                 let commentObject = JSON.parse(JSON.stringify(comment))
                 commentObject.video = i;
@@ -2227,18 +2574,21 @@ module.exports = {
     },
 
     "craftPlayerProto": function(id, callback) {this.getYtConfig(cfg => {
+        if(yt2009exports.read().d) {
+            playerParams = yt2009exports.read().dkey
+        }
         const p = require("./proto/android_player_request_pb")
         let root = new p.root()
         root.setVideoid(id)
         root.setRacycheckok(1)
         root.setContentcheckok(1)
-        root.setPps("YAHIAQHwBAH4BAGiBhUBRjgLxeEsOtiCEU04oesIlhrQEA8%3D")
+        root.setPps(playerParams)
         let context = new p.root.contextType()
         let client = new p.root.contextType.clientType()
         client.setDevicemake("Google")
         client.setDevicemodel("Android SDK built for x86")
         client.setClientnumber(3) // ANDROID
-        client.setClientversion("20.51")
+        client.setClientversion("21.16")
         client.setOsname("Android")
         client.setOsversion("14")
         //client.setHl("pl")
@@ -2255,13 +2605,6 @@ module.exports = {
         configInfo.setColdhashdata(cfg.coldHashData || "")
         configInfo.setHothashdata(cfg.hotHashData || "")
         client.addConfiginfo(configInfo)
-        let adSignals = new p.adSignalsMsg()
-        adSignals.addSignal(1068);adSignals.addSignal(332)
-        adSignals.addSignal(506);adSignals.addSignal(1098)
-        adSignals.addSignal(1015);adSignals.addSignal(1703)
-        adSignals.addSignal(19);adSignals.addSignal(549)
-        adSignals.addSignal(902);adSignals.addSignal(1838)
-        client.addAdsignals(adSignals)
         context.addClient(client)
         root.addContext(context)
         let ovs = new p.root.otherVariousSets()
@@ -2279,7 +2622,7 @@ module.exports = {
         } else {
             let headers = JSON.parse(JSON.stringify(androidHeaders))
             headers["user-agent"] = [
-                "com.google.android.youtube/20.51.39",
+                "com.google.android.youtube/21.16.256",
                 "(Linux; U; Android 14; en_US; Android SDK built for x86 Build",
                 "/QSR1.190920.001) gzip"
             ].join("")
@@ -2287,7 +2630,7 @@ module.exports = {
                 let auth = "Bearer " + yt2009signin.getData().yAuth
                 headers["Authorization"] = auth;
             }
-            fetch("https://www.youtube.com/youtubei/v1/config", {
+            fetch(hostname + "/youtubei/v1/config", {
                 "headers": headers,
                 "method": "POST",
                 "body": JSON.stringify({
@@ -2295,7 +2638,7 @@ module.exports = {
                         "client": {
                             "hl": "en",
                             "clientName": "ANDROID",
-                            "clientVersion": "20.51",
+                            "clientVersion": "21.16",
                             "deviceMake": "Google",
                             "deviceModel": "Android SDK built for x86",
                             "deviceCodename": "ranchu;",
@@ -2330,9 +2673,9 @@ module.exports = {
         }
     },
 
-    "dataApiBulk": function(ids, requestedData, callback) {
+    "dataApiBulk": function(ids, requestedData, callback, mode) {
         let results = {}
-        if(!config.data_api_key) {
+        if(!config.data_api_key || ids.length == 0) {
             callback({})
             return;
         }
@@ -2362,13 +2705,15 @@ module.exports = {
                 }
                 case "viewCount":
                 case "likeCount":
-                case "commentCount": {
+                case "commentCount":
+                case "subscriberCount": {
                     if(!requestedParts.includes("statistics")) {
                         requestedParts.push("statistics")
                     }
                     break;
                 }
-                case "duration": {
+                case "duration":
+                case "itemCount": {
                     if(!requestedParts.includes("contentDetails")) {
                         requestedParts.push("contentDetails")
                     }
@@ -2379,42 +2724,73 @@ module.exports = {
 
         requestedParts = requestedParts.join(",")
 
+        let urlPart = "videos"
+        switch(mode) {
+            case "channels": {
+                urlPart = "channels"
+                break;
+            }
+            case "playlists": {
+                urlPart = "playlists"
+                break;
+            }
+        }
+
         let url = [
-            "https://www.googleapis.com/youtube/v3/videos",
+            "https://www.googleapis.com/youtube/v3/" + urlPart,
             "?part=" + requestedParts,
             "&id=" + ids,
             "&key=" + config.data_api_key
         ].join("")
         
-        fetch(url, {
-            "headers": constants.headers,
-            "method": "GET"
-        }).then(r => {try {r.json().then(r => {
-            if(!r.error && r.items) {
-                let index = 0;
-                r.items.forEach(item => {
-                    let neededData = {}
-                    requestedData.forEach(property => {
-                        if(item.snippet && item.snippet[property]) {
-                            neededData[property] = item.snippet[property]
-                        } else if(item.statistics && item.statistics[property]) {
-                            neededData[property] = item.statistics[property]
-                        } else if(item.contentDetails && item.contentDetails[property]) {
-                            neededData[property] = item.contentDetails[property]
-                        }
-                    })
-                    neededData.index = index;
-                    results[item.id] = neededData
-                    index++
-                })
-
-                callback(results)
+        let retryCount = 0;
+        function pullData() {
+            if(retryCount > downloadRetryMax) {
+                devlog("data api pull network error! retry limit exceeded")
+                callback({})
                 return;
             }
-            callback(results)
-        })}catch(error){
-            callback(results)
-        }})
+            fetch(url, {
+                "headers": constants.headers,
+                "method": "GET"
+            }).catch(e => {
+                if(e) {
+                    retryCount++
+                    pullData()
+                }
+            }).then(r => {try {r.json().then(r => {
+                if(!r.error && r.items) {
+                    let index = 0;
+                    r.items.forEach(item => {
+                        let neededData = {}
+                        requestedData.forEach(property => {
+                            if(item.snippet
+                            && item.snippet[property]) {
+                                neededData[property] = item.snippet[property]
+                            } else if(item.statistics
+                            && item.statistics[property]) {
+                                neededData[property] = item.statistics[property]
+                            } else if(item.contentDetails
+                            && item.contentDetails[property]) {
+                                neededData[property] = item.contentDetails[property]
+                            }
+                        })
+                        neededData.index = index;
+                        results[item.id] = neededData
+                        index++
+                    })
+
+                    callback(results)
+                    return;
+                }
+                devlog("unexpected data from data api", JSON.stringify(r))
+                callback(results)
+            })}catch(error){
+                devlog("unexpected error from data api", JSON.stringify(r))
+                callback(results)
+            }})
+        }
+        pullData()
     },
 
     "privExpStreamEligible": function(req) {
@@ -2423,8 +2799,16 @@ module.exports = {
         
         if(!req || !req.headers || !req.headers["user-agent"]) return false;
 
+        const UA_FAKES = [
+            "Goanna"
+        ]
+
         let ua = req.headers["user-agent"]
         
+        if(UA_FAKES.filter(s => {
+            return ua.toLowerCase().includes(s.toLowerCase())
+        })[0]) return false;
+
         // ie11 works well enough
         if(ua.includes("rv:11.0")) return true;
 
@@ -2444,7 +2828,7 @@ module.exports = {
         return false;
     },
 
-    "parseBackstageCont": function(r) {
+    "parseBackstageCont": function(r, includeAuthorAvatars) {
         let posts = []
         let mrun = this.mrun
         let xss = this.xss
@@ -2460,21 +2844,31 @@ module.exports = {
                         let text = mrun(post.contentText.runs)
                         let time = post.publishedTimeText.runs[0].text
                         let authorText = post.authorText.runs[0].text
-                        let authorId = post.authorEndpoint.browseEndpoint.browseId
+                        let authorId = post.authorEndpoint
+                        if(authorId.browseEndpoint) {
+                            authorId = authorId.browseEndpoint.browseId
+                        } else if(authorId.profileCardCommand) {
+                            authorId = authorId.profileCardCommand
+                                       .profileOwnerExternalChannelId
+                        }
                         let parsedPost = {
                             "text": text,
                             "time": time,
                             "authorText": xss(authorText),
                             "authorId": authorId,
-                            "authorUrl": `/channel/${authorId}`
+                            "authorUrl": `/channel/${authorId}`,
+                            "postId": post.postId
                         }
                         if(post.backstageAttachment
                         && post.backstageAttachment.videoRenderer) {
                             let v = post.backstageAttachment.videoRenderer
-                            let id = v.videoId;
-                            let title = v.title.runs[0].text
-                            parsedPost.embedVideoId = id;
-                            parsedPost.embedVideoTitle = xss(title)
+                            if(v.videoId) {
+                                // video available
+                                let id = v.videoId.slice(0,11);
+                                let title = v.title.runs[0].text
+                                parsedPost.embedVideoId = id;
+                                parsedPost.embedVideoTitle = xss(title)
+                            }
                         }
                         function parseImageRenderer(t) {
                             let img = {}
@@ -2509,10 +2903,41 @@ module.exports = {
                             })
                             parsedPost.attachments = multiImgs
                         }
+                        if(post.backstageAttachment
+                        && post.backstageAttachment.pollRenderer) {
+                            let p = post.backstageAttachment.pollRenderer
+                            let choices = []
+                            p.choices.forEach(c => {
+                                choices.push({
+                                    "text": c.text.runs[0].text
+                                })
+                            })
+                            parsedPost.poll = choices
+                        }
+                        if(post.backstageAttachment
+                        && post.backstageAttachment.quizRenderer) {
+                            let p = post.backstageAttachment.quizRenderer
+                            let choices = []
+                            p.choices.forEach(c => {
+                                choices.push({
+                                    "text": c.text.runs[0].text,
+                                    "isCorrect": c.isCorrect
+                                })
+                            })
+                            parsedPost.quizChoices = choices;
+                        }
+                        if(includeAuthorAvatars
+                        && post.authorThumbnail.thumbnails) {
+                            let thumbs = post.authorThumbnail.thumbnails
+                            let thumb = thumbs[thumbs.length - 1]
+                            if(thumb && thumb.url) {
+                                parsedPost.authorAvatar = saveAvatar(thumb.url)
+                            }
+                        }
                         
                         posts.push(parsedPost)
                     }
-                    catch(error) {}
+                    catch(error) {/*console.log(error)*/}
                 }
             })
         }
@@ -2528,18 +2953,19 @@ module.exports = {
             return input.split("<").join("&lt;")
                         .split(">").join("&gt;")
         }
+        if(!runs || !runs.forEach) return ""
         runs.forEach(run => {
             if(run.navigationEndpoint
             && JSON.stringify(run.navigationEndpoint).includes("/watch?v=")) {
                 let id = JSON.stringify(run.navigationEndpoint)
-                         .split("/watch?v=")[1];
+                         .split("/watch?v=")[1].substring(0,11);
                 a.push(`<a href="/watch?v=${id}">
                 ${run.text}
                 </a>`)
             } else if(run.navigationEndpoint
             && JSON.stringify(run.navigationEndpoint).includes("/channel/")) {
                 let id = JSON.stringify(run.navigationEndpoint)
-                         .split("/channel/")[1];
+                         .split("/channel/")[1].substring(0,24);
                 a.push(`<a href="/channel/${id}">
                 ${run.text}
                 </a>`)
@@ -2609,7 +3035,7 @@ module.exports = {
         }
 
         let resp = playerResponsePb.root.deserializeBinary(b).toObject()
-        let formats = resp.formatsList[0]
+        let formats = resp.formats
         let bp = {} //bp -- backport
         function backportFormat(f) {
             let a = JSON.parse(JSON.stringify(f))
@@ -2642,6 +3068,8 @@ module.exports = {
                     "audioIsDefault": Boolean(at.isdefault)
                 }
             }
+            f.initRange = f.initrange;
+            f.indexRange = f.indexrange;
             return a;
         }
         if(!formats) {
@@ -2674,10 +3102,16 @@ module.exports = {
             bp.streamingData.serverAbrStreamingUrl = formats.serverabrstreamingurl
             bp.streamingData.expiresInSeconds = formats.expiresinseconds;
         }
-        if(resp.playerconfigmsgList&&resp.playerconfigmsgList[0]) {
-            let ustreamerConfig = resp.playerconfigmsgList[0]
-                                  .mediacommonconfigmsgList[0]
-                                  .mediaustreamerconfigList[0]
+        if(bp.streamingData
+        && bp.streamingData.serverAbrStreamingUrl
+        && yt2009exports.read().d) {
+            bp.streamingData.serverAbrStreamingUrl = null;
+            bp.streamingData.isD = true;
+        }
+        if(resp.playerconfigmsg) {
+            let ustreamerConfig = resp.playerconfigmsg
+                                  .mediacommonconfigmsg
+                                  .mediaustreamerconfig
                                   .mediaustreamerrequestconfig
             bp.playerConfig = {
                 "mediaCommonConfig": {
@@ -2688,8 +3122,8 @@ module.exports = {
             }
         }
 
-        if(resp.videometadataList && resp.videometadataList[0]) {
-            let m = resp.videometadataList[0]
+        if(resp.videometadata) {
+            let m = resp.videometadata
             bp.videoDetails = {
                 "videoId": m.id,
                 "allowRatings": m.allowratings,
@@ -2697,7 +3131,7 @@ module.exports = {
                 "channelId": m.channelid,
                 "title": m.title,
                 "shortDescription": m.description,
-                "viewCount": m.viewcount,
+                "viewCount": m.viewcount || "0",
                 "lengthSeconds": ((m.videolength&&m.videolength.toString())||"0"),
                 "isLiveContent": m.islivecontent,
                 "isLive": m.islivecontent,
@@ -2705,9 +3139,9 @@ module.exports = {
             }
         }
 
-        if(resp.captionsList&&resp.captionsList[0]) {
+        if(resp.captions) {
             try {
-                let c = resp.captionsList[0].contentList[0].trackList
+                let c = resp.captions.content.trackList
                 let tracks = []
                 c.forEach(track => {
                     let name = track.nameList[0].runList[0].text;
@@ -2720,7 +3154,8 @@ module.exports = {
                         "baseUrl": url,
                         "vssId": vss,
                         "languageCode": languagecode,
-                        "trackName": trackname
+                        "trackName": trackname,
+                        "kind": track.kind
                     })
                 })
                 bp.captions = {
@@ -2732,13 +3167,48 @@ module.exports = {
             catch(error){}
         }
 
-        if(resp.playabilityList&&resp.playabilityList[0]) {
-            let p = resp.playabilityList[0]
+        if(resp.playability) {
+            let p = resp.playability
             bp.playabilityStatus = {
                 "status": usedPlayStatuses[(p.status||0).toString()]
             }
             if(p.error) {
                 bp.playabilityStatus.reason = p.error;
+            }
+        }
+
+        if(resp.storyboards) {
+            try {
+                let p = resp.storyboards
+                let spec = p.sbList[0].spec
+                bp.storyboards = {
+                    "playerStoryboardSpecRenderer": {
+                        "spec": spec
+                    }
+                }
+            }
+            catch(error) {}
+        }
+
+        if(resp.stats
+        && resp.stats.playback && resp.stats.playback.url
+        && resp.stats.watchtime && resp.stats.watchtime.url) {
+            bp.playbackTracking = {
+                "videostatsPlaybackUrl": {"baseUrl": resp.stats.playback.url},
+                "videostatsWatchtimeUrl": {"baseUrl": resp.stats.watchtime.url}
+            }
+        }
+
+        if(resp.context && resp.context.visitordata) {
+            let visitor = resp.context.visitordata
+            devlog("received upgraded ANDROID visitor: " + visitor)
+            yt2009exports.writeData("visitor", visitor)
+            if(!yt2009exports.read().potgenTemporarilyTakenover
+            && !yt2009signin.needed()) {
+                yt2009pot.generatePo(visitor, (data) => {
+                    yt2009exports.writeData("potBytes", data.encryptData)
+                    yt2009exports.writeData("potKey", data.backup)
+                }, true)
             }
         }
 
@@ -2807,9 +3277,12 @@ module.exports = {
                 return;
             }
             let s = this.s
+            const sendfile = require("./yt2009sendfile")
 
             // convert webp to png with magick
-            
+            function sendCompat() {
+                sendfile.send(res, `${file}-COMPAT.png`)
+            }
             function startProcess() {
                 let file1 = s(
                     `${fPath}${file}`.split("\\").join("/")
@@ -2823,11 +3296,11 @@ module.exports = {
                     `"${file2}"`
                 ].join(" ")
                 if(fs.existsSync(`${fPath}${file}-COMPAT.png`)) {
-                    res.redirect(`${file}-COMPAT.png`)
+                    sendCompat()
                     return;
                 }
                 require("child_process").exec(commandline, (e,so,se) => {
-                    res.redirect(`${file}-COMPAT.png`)
+                    sendCompat()
                 })
             }
 
@@ -2835,26 +3308,19 @@ module.exports = {
             let fPath = __dirname.split("back")
             fPath.pop()
             fPath = fPath.join("back")
-            let tries = 0;
-            function avTry() {
-                if(fs.existsSync(fPath + file)) {
-                    startProcess()
-                    return;
-                }
-                tries++
-                if(tries >= 10) {
-                    res.sendStatus(404)
-                    return;
-                }
-                setTimeout(() => {
-                    avTry()
-                }, 500)
+            if(!file.startsWith("/assets/") || file.includes("..")) {
+                res.sendStatus(400)
+                return;
             }
-            avTry()
+            sendfile.waitForFile(
+                req, res, file,
+                {"tries": 10, "interval": 500},
+                startProcess
+            )
         }
     },
 
-    "wyjebaTypuOnesie": function(id, callback) {
+    "wyjebaTypuOnesie": function(id, callback, extraSettings) {
         if(!wyjebaData.initialonesieurl
         || !wyjebaData.clientKey
         || !wyjebaData.expire
@@ -2871,7 +3337,12 @@ module.exports = {
             id.split("-").join("+").split("_").join("/"), "base64"
         ).toString("hex")
 
+        let slowRetried = false;
+        let gotResponse = false;
+        let sentCallback = false;
+
         function readyToPull() {
+            if(slowRetried) return;
             // called when we have a ready body and have a ready url
             fetch(fullUrl, {
                 "headers": {
@@ -2883,21 +3354,46 @@ module.exports = {
                 "method": "POST",
                 "body": requestBody
             }).then(r => {r.buffer().then(r => {
+                gotResponse = true;
                 yt2009exports.read().umpParseFun(r, (data) => {
-                    data.forEach(p => {
-                        try {
-                            p = proto.part11Resp.deserializeBinary(p)
-                                     .toObject();
-                            let r = Buffer.from(p.body, "base64").toString()
-                            if(r.includes("responseContext")) {
+                    data.forEach(p => {try {
+                        p = proto.part11Resp.deserializeBinary(p)
+                                 .toObject();
+                        let r = Buffer.from(p.body, "base64").toString()
+                        if(r.includes("responseContext")) {try {
+                            let a = JSON.parse(r)
+                            if(a.responseContext
+                            && a.responseContext.visitorData) {
+                                let visitor = a.responseContext.visitorData
+                                devlog("received upgraded ANDROID visitor: " + visitor)
+                                yt2009exports.writeData("visitor", visitor)
+                                if(!yt2009exports.read().potgenTemporarilyTakenover
+                                && !yt2009signin.needed()) {
+                                    yt2009pot.generatePo(visitor, (data) => {
+                                        yt2009exports.writeData("potBytes", data.encryptData)
+                                        yt2009exports.writeData("potKey", data.backup)
+                                    }, true)
+                                }
+                            }
+                            }catch(error){};
+                            if(!sentCallback) {
                                 callback(JSON.parse(r))
+                                sentCallback = true;
                             }
                         }
-                        catch(error){}
-                    })
-                }, false, true)
+                    }
+                    catch(error){}})
+                }, false, {"parseAsOnesieWyjebka": true})
             })})
         }
+
+        setTimeout(() => {
+            if(!gotResponse && !slowRetried) {
+                devlog("onesie request too slow, resending")
+                readyToPull();
+                slowRetried = true;
+            }
+        }, 500)
 
         serverBase = wyjebaData.initialonesieurl.split("/initplayback")[0]
         fullUrl = serverBase + wyjebaData.appendUrl
@@ -2906,8 +3402,8 @@ module.exports = {
             `&opr=1`,
             `&por=1`,
             `&onem=1`,
-            `&pvi=137,136,135,134,133,160`,
-            `&pai=140`,
+            `&pvi=134,133,160`,
+            `&pai=139,140`,
             `&rn=1`
         ].join("")
 
@@ -2946,37 +3442,47 @@ module.exports = {
                 "X-Goog-Visitor-Id", yt2009exports.read().visitor
             ))
         }
+        let potBase64 = null;
+        if(yt2009exports.read().potBytes && yt2009exports.read().potKey) {
+            let pb = require("./proto/android_pot_pb")
+            let potMsg = new pb.potResult()
+            potMsg.setData(yt2009exports.read().potBytes)
+            potMsg.setToken(yt2009exports.read().potKey)
+            let potWrap = new pb.wrapper()
+            potWrap.setData(potMsg)
+            potBase64 = this.base64toUrl(
+                Buffer.from(potWrap.serializeBinary()).toString("base64")
+            );
+        }
+        let client = {
+            "hl": "en",
+            "clientName": "ANDROID",
+            "clientVersion": "21.16",
+            "deviceMake": "Google",
+            "deviceModel": "Android SDK built for x86",
+            "deviceCodename": "ranchu;",
+            "osName": "Android",
+            "osVersion": "14"
+        }
+        if(extraSettings && extraSettings.highEndDevice) {
+            client.deviceMake = "Google"
+            client.deviceModel = "Pixel 9"
+            client.deviceCodename = "tegu"
+        }
         player.setRequestbody(JSON.stringify({
             "context": {
-                "client": {
-                    "hl": "en",
-                    "clientName": "ANDROID",
-                    "clientVersion": "20.51",
-                    "deviceMake": "Google",
-                    "deviceModel": "Android SDK built for x86",
-                    "deviceCodename": "ranchu;",
-                    "osName": "Android",
-                    "osVersion": "14"
-                }
+                "client": client
             },
             "videoId": id,
             "contentCheckOk": true,
             "racyCheckOk": true,
-            "params": "YAHIAQHwBAH4BAGiBhUBRjgLxeEsOtiCEU04oesIlhrQEA8%3D"
+            "params": playerParams,
+            "serviceIntegrityDimensions": {
+                "poToken": potBase64
+            }
         }))
         player.setUseproxydeprecated(true)
-        player.setFive(true)
         player.setSkipencrypt(true)
-        player.setSeven(true)
-        player.setEight(true)
-        player.setNine(true)
-        player.setTen(true)
-        player.setEleven(true)
-        player.setTwelve(true)
-        player.setThirteen(true)
-        player.setFourteen(true)
-        player.setFifteen(true)
-        player.setSixteen(true)
         wrappedRequest.setReq(player)
         wrappedRequest.setSeventeenint(1)
         req.setRequest(wrappedRequest)
@@ -3073,6 +3579,378 @@ module.exports = {
                 }
             })})
         }, 250)
+    },
+
+    "getWyjeba": function(callback) {
+        if(wyjebaData
+        && wyjebaData.encryptedClientKey
+        && wyjebaData.appendUrl
+        && Date.now() > wyjebaData.expire) {
+            callback(wyjebaData)
+        } else {
+            this.initWyjeba(() => {
+                callback(wyjebaData)
+            })
+        }
+    },
+
+    "passSyncComments": function(cmts) {
+        syncComments = cmts;
+    },
+
+    "base64toUrl": function(s) {
+        if(!s) return ""
+        return s.split("+").join("-")
+                .split("/").join("_")
+                .split("=").join("")
+    },
+
+    "base64FromUrl": function(s) {
+        if(!s) return ""
+        return s.split("%3D").join("=")
+                .split("_").join("/")
+                .split("-").join("+")
+    },
+
+    "profanityFilter": function(i) {
+        // words censored in 2009 youtube
+        const wholeWords = [
+            "hell", "sex"
+        ]
+        const words = [
+            "fuck", "nigger", "nigga",
+            "crap", "shit", "bitch",
+            "pussy", "piss", "dick",
+            "cock", "cunt"
+        ]
+        function undelim(w) {
+            return w.split("!")[0].split("?")[0]
+                    .split(",")[0].split(".")[0]
+                    .toLowerCase()
+        }
+        function onlyDelim(w) {
+            let z = undelim(w)
+            return w.replace(z, "")
+        }
+        i = i.split(" ").map(w => {
+            if(wholeWords.includes(undelim(w))) {
+                return "*".repeat(undelim(w).length) + onlyDelim(w)
+            }
+            let z = words.filter((s) => {
+                return w.startsWith(s)
+            })[0]
+            if(z) {
+                return "*".repeat(undelim(w).length) + onlyDelim(w)
+            }
+            return w;
+        }).join(" ")
+        return i;
+    },
+
+    "validateConfig": function() {
+        if(!validationData.r) {
+            validationData.r = 0;
+        }
+        validationData.r++
+        return [(
+            config.env == "prod"
+         && (!config.tokens
+         || (config.tokens && config.tokens.includes("*")))
+        ), [
+            "14/8/12/16/12/18/14/6/4/0/14/18/14/8/6/4/6/0/6/0/6/18/4/0/12",
+            "18/12/28/14/6/14/8/12/2/12/28/12/6/12/10/4/0/12/18/14/6/4/0",
+            "14/4/14/10/12/28/12/28/12/18/12/28/12/14/4/0/12/2/12/28/4/0",
+            "6/24/12/4/6/28/14/10/12/28/14/6/14/10/14/0/14/0/12/30/14/4",
+            "14/8/12/10/12/8/6/24/4/30/12/4/6/28/4/0/12/6/12/30/12/28/12",
+            "12/12/18/12/14/4/28/4/0/14/12/12/18/12/8/12/10/12/30/4/0/14",
+            "0/12/24/12/2/14/18/12/4/12/2/12/6/12/22/4/0/12/26/12/2/14/18",
+            "4/0/12/4/12/10/4/0/12/2/12/12/12/12/12/10/12/6/14/8/12/10/12",
+            "8/4/28/4/0/14/0/14/4/12/30/12/6/12/10/12/10/12/8/4/0/14/14",
+            "12/18/14/8/12/16/4/0/12/6/12/2/14/10/14/8/12/18/12/30/12/28",
+            "4/28"
+        ].join("/"), validationData] // invalidation key
+    },
+
+    "getFilterData": function(req) {
+        let videoFilters = []
+        let videoChannelFilters = []
+        if(req.headers
+        && req.headers.cookie
+        && req.headers.cookie.includes("video_filter")) {
+            videoFilters = decodeURIComponent(
+                req.headers.cookie.split("video_filter")[1]
+                   .split(":")[0].split(";")[0]
+            ).split("|")
+        }
+        if(req.headers
+        && req.headers.cookie
+        && req.headers.cookie.includes("videochannel_filter")) {
+            videoChannelFilters = decodeURIComponent(
+                req.headers.cookie.split("videochannel_filter")[1]
+                   .split(":")[0].split(";")[0]
+            ).split("|")
+        }
+        return {
+            "videos": videoFilters, "channels": videoChannelFilters
+        }
+    },
+
+    "markOriginalAudioFormats": function(r) {
+        if(!r
+        || !r.streamingData
+        || !r.streamingData.adaptiveFormats) return r;
+        let checkedFmts = r.streamingData.adaptiveFormats.map(s => {
+            if(s.itag == 140 || s.itag == 139) {
+                if(s.audioTrack) {
+                    s.audioTrack.vss_id = s.audioTrack.id;
+                    s.audioTrack.label = s.audioTrack.displayName;
+                }
+                if(s.xtags && s.audioTrack) {
+                    let decode = false;
+                    if(s.xtagsDecodo) {
+                        decode = s.xtagsDecodo
+                    } else {
+                        decode = playerResponsePb.xtags
+                                 .deserializeBinary(s.xtags)
+                                 .toObject()
+                    }
+                    let isOg = decode.partList.filter(z => {
+                        return z.value == "original"
+                    })[0]
+                    if(isOg) {
+                        s.isOriginal = true;
+                    }
+                }
+                return s;
+            } else {
+                return s;
+            }
+        })
+        r.streamingData.adaptiveFormats = checkedFmts
+        return r;
+    },
+
+    "initYtDNS": function() {
+        // test if this server supports ipv6 if unspecified
+        let enablesIpv6 = false;
+        let ipv6GotResult = false;
+        if(!this.createFetchAgent() && !config.disable_ipv6_for_tcplayer) {
+            let c = net.connect(7078, "2a01:4f9:c013:f2a7::1")
+            let failEvents = [
+                "error", "timeout",
+                "connectionAttemptFailed", "connectionAttemptTimeout"
+            ]
+            failEvents.forEach(e => {
+                c.on(e, () => {
+                    devlog("ipv6 connectivity test error; likely no ipv6")
+                    ipv6GotResult = true;
+                    onIpv6Result()
+                })
+            })
+            c.on("data", (d) => {
+                if(d.toString() == "hi") {
+                    enablesIpv6 = true;
+                    ipv6GotResult = true;
+                    devlog("using ipv6 for https module")
+                    onIpv6Result()
+                }
+            })
+            setTimeout(() => {
+                // fallback if still nothing
+                if(!ipv6GotResult) {
+                    onIpv6Result()
+                }
+            }, 3000)
+        } else {
+            onIpv6Result()
+        }
+        let createFetchAgent = this.createFetchAgent
+        function onIpv6Result() {
+            let url = [
+                "https://cloudflare-dns.com/dns-query",
+                "?name=www.youtube.com"
+            ]
+            if(enablesIpv6) {
+                url.push("&type=AAAA")
+            }
+            fetch(url.join(""), {
+                "headers": {
+                    "accept": "application/dns-json",
+                    "user-agent": "yt2009+https://github.com/ftde0/yt2009"
+                },
+                "agent": createFetchAgent()
+            }).catch(e => {
+                if(e) {
+                    devlog("doh fail, falling back to static entries")
+                    if(enablesIpv6) {
+                        yt2009exports.writeData(
+                            "youtubeIp", "2001:4860:482c:400::1"
+                        )
+                    } else {
+                        yt2009exports.writeData("youtubeIp", "142.251.154.4")
+                    }
+                    return;
+                }
+            }).then(r => {if(!r) return;r.json().then(r => {
+                if(!r || !r.Answer || r.Answer.length == 0) {
+                    devlog("youtube.com dns query returned no results(!?)")
+                    return;
+                }
+                devlog("got youtube dns ip")
+                let ip = r.Answer[0].data
+                if(ip && ip.endsWith("::")) {
+                    ip += "1"
+                }
+                yt2009exports.writeData("youtubeIp", r.Answer[0].data)
+            })})
+        }
+    },
+
+    "reconstructFromUstreamer": function(ustreamer) {
+        const audioTrackLangs = {
+            "ar": "Arabic",
+            "bn": "Bangla",
+            "de": "German",
+            "es": "Spanish",
+            "fr": "French",
+            "hi": "Hindi",
+            "id": "Indonesian",
+            "it": "Italian",
+            "ja": "Japanese",
+            "ko": "Korean",
+            "ml": "Malayalam",
+            "pl": "Polish",
+            "pt": "Portugese",
+            "pt-BR": "Portugese (Brazil)",
+            "ru": "Russian",
+            "ta": "Tamil",
+            "te": "Telugu",
+            "th": "Thai",
+            "tr": "Turkish",
+            "vi": "Vietnamese",
+            "zh-Hans": "Chinese (Simplified)",
+            "zh-Hant": "Chinese (Traditional)",
+            "en": "English",
+            "en-US": "English (United States)",
+            "en-GB": "English (United Kingdom)",
+            "de-DE": "German (DE)",
+            "es-US": "Spanish (US)",
+            "fr-FR": "French (FR)",
+            "iw": "Hebrew",
+            "nl": "Dutch",
+            "nl-NL": "Dutch (NL)",
+            "pa": "Punjabi",
+            "uk": "Ukrainian"
+        }
+        const qualities = {
+            "2160p60": [701,337,315],
+            "2160p": [313,305],
+            "1440p60": [700,336,308],
+            "1440p": [271,304,264],
+            "1080p60": [699,335,303,299],
+            "1080p": [721,248,356,137,216,170],
+            "720p60": [698,334,302,298],
+            "720p": [136,214,169],
+            "480p": [697,397,333,244,135,168],
+            "360p": [696,396,332,243,234,167,134],
+            "240p": [695,295,331,242,133],
+            "144p": [694,394,330,278,160]
+        }
+        const h264Itags = [299,298,216,214,137,136,135,134,133,160]
+        const vp8Itags = [170,169,168,167]
+        const vp9Itags = [
+            337,336,335,334,333,332,331,330,315,308,
+            303,302,313,271,248,247,244,243,242,278
+        ]
+        const av1Itags = [
+            701,700,699,698,697,696,695,694,401,400,
+            399,398,721,397,396,395,394
+        ]
+        let audioItags = [139,140]
+        
+        let qS = []
+        for(let i in qualities) {
+            qS.push([i,qualities[i]])
+        }
+        
+        let adaptiveFormats = []
+        let itags = sabrPb.ustreamerPartial.deserializeBinary(ustreamer)
+                          .toObject().c.itagList
+        itags.forEach(s => {
+            if(audioItags.includes(s.itag)) {
+                let xtagsDecodo = null;
+                let audioTrackObj = false;
+                try {
+                    xtagsDecodo = playerResponsePb.xtags.deserializeBinary(
+                        s.drcstring
+                    ).toObject()
+                    try {
+                        let lang = xtagsDecodo.partList.filter(z => {
+                            return z.key == "lang"
+                        })[0]
+                        if(lang && lang.value && audioTrackLangs[lang.value]) {
+                            audioTrackObj = {
+                                "displayName": audioTrackLangs[lang.value],
+                                "id": lang.value
+                            }
+                        }
+                    }
+                    catch(error){console.log(error)}
+                }
+                catch(error) {}
+                adaptiveFormats.push({
+                    "itag": s.itag,
+                    "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"",
+                    "lastModified": s.lastmodifiedtime.toString(),
+                    "xtags": s.drcstring,
+                    "xtagsDecodo": xtagsDecodo,
+                    "audioTrack": audioTrackObj,
+                    "bitrate": s.itag == 140 ? 52000  : 36000
+                })
+            } else {
+                let mimeType = "video/mp4; codecs=\"avc1.640028\""
+                if(vp8Itags.includes(s.itag)) {
+                    mimeType = `video/webm; codecs="vp8"`
+                } else if(vp9Itags.includes(s.itag)) {
+                    mimeType = `video/webm; codecs="vp9"`
+                } else if(av1Itags.includes(s.itag)) {
+                    mimeType = `video/mp4; codecs="av01.0.08M.08"`
+                }
+                let adaptQuality = qS.filter(z => {
+                    return z[1].includes(s.itag)
+                })[0]
+                if(adaptQuality && adaptQuality[0]) {
+                    adaptQuality = adaptQuality[0]
+                    let h = parseInt(adaptQuality.split("p")[0])
+                    let xtagsDecodo = null;
+                    try {
+                        xtagsDecodo = playerResponsePb.xtags.deserializeBinary(
+                            s.drcstring
+                        ).toObject()
+                        if((xtagsDecodo
+                        && xtagsDecodo.partList
+                        && xtagsDecodo.partList.length == 0)
+                        || !xtagsDecodo
+                        || !xtagsDecodo.partList) {
+                            xtagsDecodo = false;
+                        }
+                    }
+                    catch(error) {}
+                    adaptiveFormats.push({
+                        "itag": s.itag,
+                        "mimeType": mimeType,
+                        "lastModified": s.lastmodifiedtime.toString(),
+                        "xtags": s.drcstring,
+                        "xtagsDecodo": xtagsDecodo,
+                        "qualityLabel": adaptQuality,
+                        "height": h,
+                        "width": Math.round(h * 1.7777777)
+                    })
+                }
+            }
+            return s;
+        })
+        return adaptiveFormats
     }
 }
 

@@ -6,6 +6,7 @@ const utils = require("./yt2009utils")
 const config = require("./config.json")
 const trusted = require("./yt2009trustedcontext")
 const sabrlib = require("./yt2009sabr")
+const ytexports = require("./yt2009exports")
 
 let ip_request_count = {}
 
@@ -83,9 +84,15 @@ module.exports = function(req, res) {
     let watchflags = "";
     let code = embed_code;
     let live = req.query.live || false
-    let sabr = (req.headers && req.headers.cookie
+    let sabr = ((req.headers && req.headers.cookie
                 && req.headers.cookie.includes("exp_sabr"))
-
+                || req.query.sabr == "1")
+                && !ytexports.read().d
+	let usePchelper = (req && req.query && req.query.with_pchelper == "1");
+	if(usePchelper) {
+		sabr = false;
+	}
+	
     // authorized?
     if(utils.isAuthorized(req)) {
         if(config.env == "dev") {
@@ -267,7 +274,7 @@ module.exports = function(req, res) {
     let videoQualities = require("./yt2009html").get_cache_video(id).qualities || []
     if((videoQualities.includes("720p")
     || videoQualities.includes("480p"))
-    && (!live && !sabr)) {
+    && (!sabr)) {
         let use720p = videoQualities.includes("720p")
         code = code.replace(
             `<!--yt2009_style_hq_button-->`,
@@ -327,9 +334,14 @@ module.exports = function(req, res) {
 
     // skip video download if live
     if(live && utils.isAuthorized(req)) {
+        let sabrQualities = (videoQualities && videoQualities.length >= 1
+                            ? videoQualities : ["720p", "480p", "360p"])
+        let sabrUrl = sabrlib.initPlaybackSession(id, sabrQualities)
         code = code.replace(
             `//yt2009-live`,
-            `liveHd = true;initAsLive("${id}");`
+            `var sabrBase = "${sabrUrl}";
+            var sabrHd = true;
+            initAsLive();`
         )
         res.send(code)
         return;
@@ -341,7 +353,7 @@ module.exports = function(req, res) {
     // skip video download if sabr
     if(sabr) {
         let sabrQualities = (videoQualities && videoQualities.length >= 1
-                            ? videoQualities : ["480p", "360p"])
+                            ? videoQualities : ["720p", "480p", "360p"])
         let sabrUrl = sabrlib.initPlaybackSession(id, sabrQualities)
         code = code.replace(
             `//yt2009-live`,
@@ -357,7 +369,7 @@ module.exports = function(req, res) {
     if(!waitForOgv) {
         res.send(code.replace(
             "mp4_files",
-            templates.embedVideoSources(id)
+            templates.embedVideoSources(id, req)
         ))
         return;
     }

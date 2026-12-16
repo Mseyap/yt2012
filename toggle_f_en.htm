@@ -34,7 +34,8 @@
 	<div id="baseDiv" class="date-20091111 video-info ">
 		<!-- begin top section -->
 		<noscript><span class="bold">this site (along with a large chunk of yt2009) requires javascript to be enabled.</span></noscript>
-		<a href="/toggle_f.htm">[pl]</a>
+		<a href="/toggle_f.htm#backswitch">[pl]</a><br>
+		<span id="autolang-prompt">remember [en] language selection? <a href="javascript:addautolang('en')">[yes]</a> <a href="javascript:hideautolang()">[no]</a></span>
 
 		<h1>"f"</h1>
 
@@ -74,6 +75,16 @@
 			cc_module: <input id="fccc" style="width: 350px;"/><br>
 			<a class="yt-button yt-button-primary" id="" href="#" onclick="save_fc();"><span>save</span></a>
 		</div>
+		<hr>
+		<h4 style="margin-top: 25px;">sabr</h4>
+		<p>if your setup supports h264 (more info below), you may enable<br>
+		playback with the sabr protocol, drastically improving playback start times,<br>
+		but at a requirement of better hardware.</p>
+		<p style="margin-top: 15px;">just like in html5, flash sabr be used if the <code>exp_sabr</code> flag is enabled.<br>
+		<a href="/yt2009_flags.htm" class="bold">--&gt; yt2009 flags</a></p>
+		<p class="smallText" style="margin-top: 15px;">flash sabr is highly experimental, so you may come across some issues.<br>
+		if you find - for example - a video that doesn't start at all with sabr,<br>
+		report an issue over at <a href="https://github.com/ftde0/yt2009/issues">yt2009 github!</a></p>
 		<hr>
 		<h4 style="margin-top: 25px;">h264</h4>
 		<p>you can now enable h264 mp4 playback within the flash player.<br>
@@ -245,6 +256,21 @@
 				document.cookie = "f_ccc=a; Path=/; expires=Fri, 31 Dec 2008 23:59:59 GMT"
 			}
 			alert("changes made!")
+		}
+
+		// auto en
+		function addautolang(lang) {
+			document.cookie = "f_lang=" + lang + "; Path=/; expires=Fri, 31 Dec 2066 23:59:59 GMT"
+			hideautolang()
+		}
+		
+		function hideautolang() {
+			document.getElementById("autolang-prompt").style.display = "none"
+		}
+
+		if(document.cookie
+		&& document.cookie.indexOf("f_lang=en") !== -1) {
+			hideautolang()
 		}
 	</script>
 </body>
