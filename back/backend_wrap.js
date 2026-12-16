@@ -1,3 +1,6 @@
+// run from the back directory regardless of where node was launched
+process.chdir(__dirname);
+
 const child_process = require("child_process")
 const fetch = require("node-fetch")
 const fs = require("fs")

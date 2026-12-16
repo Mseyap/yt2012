@@ -1,3 +1,6 @@
+// run from the back directory regardless of where node was launched
+process.chdir(__dirname);
+
 const express = require("express");
 const yt2009 = require("./yt2009html");
 const yt2009_embed = require("./yt2009embed")
