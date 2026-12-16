@@ -1,0 +1,304 @@
+/*
+=======
+2012 YouTube HTML5 player bar skin for yt2012.
+
+Uses the original 2012 player sprites (player-imgs/2012/player-dark.png and
+player-imgs/2012/player-common.png) and the original chrome gradient, so the
+watch page bar matches the 2012 look instead of the yt2009 light bar.
+
+Loaded AFTER assets/site-assets/html5-player.css to override its rules.
+=======
+*/
+
+/* bottom chrome bar */
+.video_controls {
+    position: absolute;
+    left: 0px;
+    bottom: 0px;
+    width: 100%;
+    height: 26px;
+    border: none;
+    background-color: #000;
+    background-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAdCAYAAABrAQZpAAAABmJLR0QA/wD/AP+gvaeTAAAACXBIWXMAAABIAAAASABGyWs+AAAACXZwQWcAAAABAAAAHQAh4gKwAAAAMUlEQVQI12OQlJD4x2Sgr8/I9OTZs5dM//79Y2T6//8/IyqLAcLClEBjYahDKCHSKADN5VNQpdTxzgAAAABJRU5ErkJggg==);
+    background-repeat: repeat-x;
+    z-index: 6;
+}
+
+/* progress / seek bar above the chrome */
+.video_controls .progress_container {
+    top: auto;
+    bottom: 25px;
+    left: 8px;
+    width: calc(100% - 16px) !important;
+    height: 8px;
+    z-index: 7;
+}
+
+.video_controls .seek,
+.video_controls .loaded,
+.video_controls .elapsed {
+    height: 8px;
+}
+
+.video_controls .seek {
+    width: 100%;
+    background-color: #1e1f1f;
+    background-image: linear-gradient(to top, rgba(30, 31, 31, 0.75) 89%, #2f2f2f 90%);
+}
+
+.video_controls .loaded {
+    background-image: linear-gradient(to top, #5a5a5a 89%, #666 90%);
+}
+
+.video_controls .elapsed {
+    background-image: linear-gradient(to bottom, #c00 0, #600 100%);
+}
+
+.video_controls .seek_btn {
+    top: -5px;
+    right: -8px;
+    width: 16px;
+    height: 17px;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-common.png");
+    background-position: -38px -233px;
+    background-repeat: no-repeat;
+}
+
+.video_controls .seek_btn:hover,
+.video_controls .seek_btn.hovered {
+    background-image: url("/player-imgs/2012/player-common.png");
+    background-position: 0px -97px;
+}
+
+/* play / pause (55px cell, separator line is part of the sprite cell) */
+.video_controls .play_btn,
+.video_controls .pause_btn {
+    left: 0px;
+    top: 0px;
+    width: 55px;
+    height: 25px;
+    border: none;
+    border-right: 1px solid #222;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-repeat: no-repeat;
+    background-position: -96px -232px;
+    box-sizing: border-box;
+    overflow: hidden;
+}
+
+.video_controls .play_btn:hover,
+.video_controls .play_btn:active {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -121px -43px;
+}
+
+.video_controls .pause_btn {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -64px -178px;
+}
+
+.video_controls .pause_btn:hover,
+.video_controls .pause_btn:active {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -64px -259px;
+}
+
+/* time readout, left side next to volume */
+.video_controls .timer {
+    position: absolute;
+    left: 96px;
+    right: auto;
+    top: 7px;
+    margin: 0px;
+    padding: 0px;
+    font-family: Arial, sans-serif;
+    font-size: 11px;
+    font-weight: normal;
+    line-height: 1;
+    color: #ddd;
+    text-shadow: 0 1px 0 #000;
+    white-space: nowrap;
+}
+
+/* volume */
+.video_controls .volume_container {
+    position: absolute;
+    left: 55px;
+    right: auto;
+    top: 0px;
+    width: 30px;
+    height: 25px;
+    border: none;
+    border-right: 1px solid #222;
+    box-sizing: border-box;
+}
+
+.video_controls .volume_button {
+    left: 0px;
+    top: 0px;
+    width: 30px !important;
+    height: 25px;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -121px -259px;
+    background-repeat: no-repeat;
+}
+
+.video_controls .volume_button:not(.muted):hover {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -96px -205px;
+}
+
+.video_controls .volume_button.muted {
+    top: 0px;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -153px -232px;
+}
+
+.video_controls .volume_button.muted:hover {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -121px -124px;
+}
+
+/* volume slider popout stays inside the player, above the volume icon */
+.volume_popout {
+    right: auto;
+    left: 55px;
+}
+
+/* quality / HQ toggle, drawn as the 2012 settings gear */
+.video_controls .hq {
+    left: auto;
+    right: 120px;
+    top: 0px;
+    width: 30px;
+    height: 25px;
+    border: none;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -153px -124px;
+    background-repeat: no-repeat;
+}
+
+.video_controls .hq:not(.enabled):hover {
+    background-position: -128px -205px;
+}
+
+.video_controls .hq.enabled,
+.video_controls .hq.hd {
+    background-position: -128px -205px;
+}
+
+.video_controls .hq.enabled:hover,
+.video_controls .hq.hd:hover {
+    background-position: -153px -124px;
+}
+
+/* fullscreen */
+.video_controls .fullscreen {
+    left: auto;
+    right: 0px;
+    top: 0px;
+    width: 30px;
+    height: 25px;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -89px -124px;
+    background-repeat: no-repeat;
+    overflow: hidden;
+}
+
+.video_controls .fullscreen:hover {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -96px -97px;
+}
+
+.video_controls .fullscreen.opened {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: 0px -70px;
+}
+
+.video_controls .fullscreen.opened:hover,
+.video_controls .fullscreen.opened:active {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -64px -151px;
+}
+
+/* annotations / captions popout trigger, drawn as the 2012 speech bubble */
+.video_controls .player_additions {
+    left: auto;
+    right: 180px;
+    top: 0px;
+    width: 30px;
+    height: 25px;
+    border: none;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: 0px -151px;
+    background-repeat: no-repeat;
+}
+
+.video_controls .player_additions:hover {
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-position: -89px -43px;
+}
+
+/* popout panel anchored under the bubble icon */
+.player_additions_popout {
+    right: 172px;
+}
+
+/* captions, watch later, large/small player buttons */
+.video_controls .p12-cc,
+.video_controls .p12-watchlater,
+.video_controls .p12-large-player,
+.video_controls .p12-small-player {
+    position: absolute;
+    top: 0px;
+    width: 30px;
+    height: 25px;
+    background-color: transparent;
+    background-image: url("/player-imgs/2012/player-dark.png");
+    background-repeat: no-repeat;
+    cursor: pointer;
+    z-index: 7;
+}
+
+.video_controls .p12-cc {
+    right: 150px;
+    background-position: -64px -205px;
+}
+
+.video_controls .p12-cc:hover {
+    background-position: -64px -286px;
+}
+
+.video_controls .p12-watchlater {
+    right: 90px;
+    background-position: 0px -259px;
+}
+
+.video_controls .p12-watchlater:hover {
+    background-position: -64px -232px;
+}
+
+.video_controls .p12-large-player {
+    right: 60px;
+    background-position: -89px -16px;
+    box-shadow: inset 1px 0 0 #222;
+}
+
+.video_controls .p12-large-player:hover {
+    background-position: -32px -205px;
+}
+
+.video_controls .p12-small-player {
+    right: 30px;
+    background-position: -57px -124px;
+}
+
+.video_controls .p12-small-player:hover {
+    background-position: -32px -232px;
+}
