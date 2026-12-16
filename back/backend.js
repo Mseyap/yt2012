@@ -8133,6 +8133,82 @@ yt2009_flvadapter.set(app)
 
 /*
 ======
+SponsorBlock (optional watch flag: sponsorblock)
+======
+*/
+const sponsorBlockCache = new Map()
+const sponsorBlockCategories = [
+    "sponsor", "selfpromo", "interaction", "intro", "outro",
+    "preview", "hook", "filler", "music_offtopic"
+]
+app.get("/sponsorblock", (req, res) => {
+    let videoId = (req.query.video_id || req.query.v || "").toString()
+                   .substring(0, 11)
+                   .replace(/[^a-zA-Z0-9_-]/g, "")
+    if(videoId.length !== 11) {
+        res.status(400).json({"error": "invalid video id"})
+        return
+    }
+    let cached = sponsorBlockCache.get(videoId)
+    if(cached && cached.expires > Date.now()) {
+        res.json(cached.data)
+        return
+    }
+
+    // same lookup technique as SponsorBlock's client:
+    // sha256(videoID) prefix -> /api/skipSegments/<prefix>, then match videoID
+    let hashPrefix = require("crypto")
+                     .createHash("sha256")
+                     .update(videoId)
+                     .digest("hex")
+                     .substring(0, 5)
+    let sbUrl = "https://sponsor.ajay.app/api/skipSegments/" + hashPrefix
+              + "?categories=" + encodeURIComponent(
+                    JSON.stringify(sponsorBlockCategories)
+                )
+              + "&actionTypes=" + encodeURIComponent(JSON.stringify(["skip"]))
+              + "&trimUUIDs=5"
+
+    fetch(sbUrl, {
+        "headers": {
+            "User-Agent": "yt2012-sponsorblock/1.0",
+            "Accept": "application/json"
+        }
+    }).then(r => {
+        if(r.status === 404) return []
+        return r.json()
+    }).then(data => {
+        if(!Array.isArray(data)) data = []
+        let entry = data.filter(s => s && s.videoID === videoId)[0]
+        let segments = (entry && Array.isArray(entry.segments)
+                        ? entry.segments : [])
+                       .filter(s => s
+                            && Array.isArray(s.segment)
+                            && isFinite(s.segment[0])
+                            && isFinite(s.segment[1])
+                            && s.segment[1] > s.segment[0]
+                            && (!s.actionType || s.actionType === "skip"))
+                       .map(s => ({
+                           "category": s.category || "sponsor",
+                           "start": s.segment[0],
+                           "end": s.segment[1]
+                       }))
+                       .sort((a, b) => a.start - b.start)
+        let payload = {"videoID": videoId, "segments": segments}
+        if(sponsorBlockCache.size > 500) sponsorBlockCache.clear()
+        sponsorBlockCache.set(videoId, {
+            "expires": Date.now() + (1000 * 60 * 15),
+            "data": payload
+        })
+        res.json(payload)
+    }).catch(error => {
+        res.status(502).json({"videoID": videoId, "segments": []})
+    })
+})
+
+
+/*
+======
 playback tracking (pchelper html5)
 ======
 */

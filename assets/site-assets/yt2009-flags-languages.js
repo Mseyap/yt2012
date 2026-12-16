@@ -10,6 +10,7 @@ var languageData_EN = {
         "watch-enable-stats-countback": "dials back counters on the Statistics & Data tab for old videos.",
 		"watch-exp-sabr-enable-superresolution": "enables watching superresolutions on videos that have them.",
         "watch-exclude-cs": "hides comments you post from /comment_search",
+        "watch-sponsorblock": "skips SponsorBlock segments (sponsor, self-promotion, intro, outro, interaction reminder, filler, ...)",
         "watch-exp-related": "shows only old related videos based on the tags of the currently watched video",
         "watch-exp-sabr": "uses SABR technology for playback. faster starts but requires better hardware.",
         "watch-exp-sabr-audiotracks": "enables switching of audio tracks while watching the video using SABR.",
