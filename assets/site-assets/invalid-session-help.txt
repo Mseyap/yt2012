@@ -14,9 +14,9 @@ possible causes:
 ////////////////////////////////////////////////////////////
 
 if you have access to your previous setup (with your flags
-and everything), use /yt2009_flags.htm, open EXPORT MENU
+and everything), use /yt2012_flags.htm, open EXPORT MENU
 and click "export session". copy the full session (first
-line), open /yt2009_flags.htm on your second setup, open
+line), open /yt2012_flags.htm on your second setup, open
 EXPORT MENU, click "import session" and paste in the code
 copied from "export session".
 

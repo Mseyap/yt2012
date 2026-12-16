@@ -4,7 +4,7 @@
 <head>
 	<meta http-equiv="content-type" content="text/html; charset=UTF-8">
 	<title>
-		yt2009_flags
+		yt2012_flags
 	</title>
 
 	<link id="www-core-css" rel="stylesheet" href="www-core-vfl122413.css">
@@ -63,14 +63,14 @@
 			<label for="lang-en">en</label>
 		</div>
 
-		<h4 id="i_header">flagi do yt2009<br>każda z tych flag zmienia w pewien sposób funkcjonalność. najedź na checkbox aby zobaczyć co.<br>ta funkcja wymaga włączonych cookies. jak nie działa to najpierw to sprawdź.<br><br>jeśli chcesz użyć flagi tylko raz, dodaj parametr flags w url'u.</h4>
+		<h4 id="i_header">flagi do yt2012<br>każda z tych flag zmienia w pewien sposób funkcjonalność. najedź na checkbox aby zobaczyć co.<br>ta funkcja wymaga włączonych cookies. jak nie działa to najpierw to sprawdź.<br><br>jeśli chcesz użyć flagi tylko raz, dodaj parametr flags w url'u.</h4>
 
 		<a href="/toggle_f" id="toggle-f-ref">(ustawienia flash playera)</a><br>
 		<!--yt2009_pchelper_ref-->
 
 		<a href="javascript:toggleExportMenu();">EXPORT MENU &raquo;</a>
 		<div class="hid" id="export-menu">
-			<p>YT2009 EXPORT SETTINGS<br>
+			<p>YT2012 EXPORT SETTINGS<br>
 			use this window to move stuff across instances and/or preparing login_simulate for mobile.</p>
 			<p>move desktop settings across instances:</p>
 			<a class="yt-button yt-button-primary" href="#" onclick="flags_export();"><span id="i_export">export flags</span></a><br>
@@ -92,7 +92,7 @@
 			<a class="yt-button yt-button-primary" href="#" onclick="data_export();"><span id="i_export">export all data</span></a><br>
 			<div id="exported-data-container" class="hid" style="height: 0px;">
 				<p>copy the export code listed below and paste it where needed.<br>
-				valid <b>only for the same yt2009 instance</b>, for 15 minutes or until claimed.</p>
+				valid <b>only for the same yt2012 instance</b>, for 15 minutes or until claimed.</p>
 				<textarea id="export-data-text" readonly spellcheck="false" style="height: 40px"></textarea><br>
 			</div><br>
 			<a class="yt-button yt-button-primary" href="#" onclick="data_import();"><span id="i_import">import data</span></a><br>
@@ -247,7 +247,7 @@
 			<label for="watch-use-storyboards">use_storyboards</label><br>
 			<input type="checkbox" id="watch-watch-modern-features" title="backporty nowych rzeczy na 2009 layout">
 			<label for="watch-watch-modern-features">watch_modern_features</label><br>
-			<input type="checkbox" id="watch-wayback-features" title="użyj zapisów z Wayback Machine na yt2009">
+			<input type="checkbox" id="watch-wayback-features" title="użyj zapisów z Wayback Machine na yt2012">
 			<label for="watch-wayback-features">wayback_features</label>
 			<input type="text" id="watch-wayback-features-input" autocomplete="off" spellcheck="false" placeholder="tryb">
 			<a id="watch-wayback-expander" href="javascript:toggleExpander('watch-wayback-features-expander')">(możliwe wartości)</a><br>
@@ -256,7 +256,7 @@
 			- author - nazwa, awatar autora<br>
 			- related - dodaje podobne filmy z zapisu, filtruje nieistniejące<br>
 			- comments - pokaże komentarze z tamtego czasu<br><b>wayback_features nie zadziała na filmach wrzuconych po 2013-01-01.</b></p>
-			<input type="checkbox" id="watch-yt-redir" title="przekierowuj linki youtube w opisach do yt2009">
+			<input type="checkbox" id="watch-yt-redir" title="przekierowuj linki youtube w opisach do yt2012">
 			<label for="watch-yt-redir">yt_redir</label>
 		</div>
 		<div class="group2">
@@ -313,7 +313,7 @@
 			<label for="channel-username-asciify">username_asciify</label><br>
 			<input type="checkbox" id="channel-use-community-for-comments" title="używa zakładki społeczność do komentarzy pod kanałami. używać bez only_old ani wayback_features.">
 			<label for="channel-use-community-for-comments">use_community_for_comments</label><br>
-			<input type="checkbox" id="channel-wayback-features" title="użyj zapisów z Wayback Machine na yt2009">
+			<input type="checkbox" id="channel-wayback-features" title="użyj zapisów z Wayback Machine na yt2012">
 			<label for="channel-wayback-features">wayback_features</label>
 			<input type="text" id="channel-wayback-features-input" autocomplete="off" spellcheck="false" placeholder="tryb">
 			<a id="channel-wayback-expander" href="javascript:toggleExpander('channel-wayback-features-expander')">(możliwe wartości)</a><br>
@@ -348,7 +348,7 @@
 			<label for="global-always-annotations">always_annotations</label><br>
 			<input type="checkbox" id="global-always-captions" title="automatycznie włącza napisy na filmach">
 			<label for="global-always-captions">always_captions</label><br>
-			<input type="checkbox" id="global-annotation-redirect" title="przekierowuje linki youtube.com w adnotacjach na yt2009">
+			<input type="checkbox" id="global-annotation-redirect" title="przekierowuje linki youtube.com w adnotacjach na yt2012">
 			<label for="global-annotation-redirect">annotation_redirect</label><br>
 			<input type="checkbox" id="global-author-old-avatar" title="używa starych awatarów jak są na serwerach yt.">
 			<label for="global-author-old-avatar">author_old_avatar</label><br>
@@ -371,7 +371,7 @@
 			<label for="global-no-doodles">no_doodles</label><br>
 			<input type="checkbox" id="global-shows-tab" title="pokazuje zakładkę Shows pod wyszukiwarką (nic nie robi, pod pokaz)">
 			<label for="global-shows-tab">shows_tab</label><br>
-			<input type="checkbox" id="global-thumbnail-proxy" title="miniaturki będą przechodzić przez yt2009, naprawiając je w sieciach które blokują youtube.">
+			<input type="checkbox" id="global-thumbnail-proxy" title="miniaturki będą przechodzić przez yt2012, naprawiając je w sieciach które blokują youtube.">
 			<label for="global-thumbnail-proxy">thumbnail_proxy</label><br>
 			<input type="checkbox" id="global-unasciify-login" title="wyłącza przekształcanie zalogowanych nazw. do funkcjonalności sync te nazwy będą dalej upraszczane.">
 			<label for="global-unasciify-login">unasciify_login</label><br>
@@ -976,7 +976,7 @@
 			}
 
 			alert("preset set to " + name + ".")
-			location.href = "/yt2009_flags.htm?r=" + Math.random()
+			location.href = "/yt2012_flags.htm?r=" + Math.random()
 		}
 	</script>
 </body>

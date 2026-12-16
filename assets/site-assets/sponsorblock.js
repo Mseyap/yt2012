@@ -2,7 +2,7 @@
 =======
 SponsorBlock auto-skip for yt2012
 optional feature, enabled by the "sponsorblock" watch flag
-(/yt2009_flags.htm -> /watch -> sponsorblock)
+(/yt2012_flags.htm -> /watch -> sponsorblock)
 
 Uses SponsorBlock's public API through /sponsorblock on the backend
 (hashed videoID prefix + categories + actionTypes=skip, then match by

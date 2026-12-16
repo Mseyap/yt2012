@@ -2917,10 +2917,10 @@ html_files.forEach(file => {
 
 /*
 ======
-yt2009_flags for fmode support
+yt2012_flags for fmode support
 ======
 */
-app.get("/yt2009_flags.htm", (req, res) => {
+app.get("/yt2012_flags.htm", (req, res) => {
     if(!yt2009_utils.isAuthorized(req)) {
         if(yt2009_utils.isTemplocked(req)) {
             res.redirect("/t.htm")
@@ -2931,7 +2931,7 @@ app.get("/yt2009_flags.htm", (req, res) => {
     }
     
     let flagsPage = require("fs").readFileSync(
-        `${__dirname}/../yt2009_flags.htm`
+        `${__dirname}/../yt2012_flags.htm`
     ).toString()
 
     if((req.headers.cookie || "").includes("f_mode=on")) {
@@ -2946,6 +2946,10 @@ app.get("/yt2009_flags.htm", (req, res) => {
     }
 
     res.send(flagsPage)
+})
+// backwards compatibility for old links/bookmarks
+app.get("/yt2009_flags.htm", (req, res) => {
+    res.redirect("/yt2012_flags.htm")
 })
 
 /*
@@ -8150,7 +8154,7 @@ app.get("/sponsorblock", (req, res) => {
         return
     }
 
-    // categories chosen in /yt2009_flags.htm (comma separated); empty = all
+    // categories chosen in /yt2012_flags.htm (comma separated); empty = all
     let requestedCategories = []
     if(req.query.categories) {
         if(Array.isArray(req.query.categories)) {

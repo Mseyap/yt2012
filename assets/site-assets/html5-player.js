@@ -4079,7 +4079,7 @@ function createPlaybackModePickr(parent) {
 <br>\
 those can be changed at any time:<br>\
 - <a href=\"/account\" target=\"_blank\">auto-enable HD in Playback Setup tab</a>,<br>\
-- <a href=\"/yt2009_flags.htm\" target=\"_blank\">hd_1080 in flags</a>."
+- <a href=\"/yt2012_flags.htm\" target=\"_blank\">hd_1080 in flags</a>."
         container.appendChild(notice)
 
         var saveBtnContainer = document.createElement("div")
@@ -4299,7 +4299,7 @@ those can be changed at any time:<br>\
         var notice = document.createElement("span")
         notice.className = "pckr-int-notice"
         notice.innerHTML = "this can be changed at any time with the<br>\
-<a href=\"/yt2009_flags.htm\" target=\"_blank\">exp_sabr flag.</a>"
+<a href=\"/yt2012_flags.htm\" target=\"_blank\">exp_sabr flag.</a>"
         container.appendChild(notice)
 
         setTimeout(function() {
