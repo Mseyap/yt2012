@@ -4270,7 +4270,7 @@ those can be changed at any time:<br>\
 
         var titleLabel = document.createElement("h1")
         titleLabel.className = "main-title"
-        titleLabel.innerHTML = "yt2009: pick playback type"
+        titleLabel.innerHTML = "yt2012: pick playback type"
         container.appendChild(titleLabel)
 
         var subtitle = document.createElement("p")
