@@ -11,6 +11,7 @@ yt2009 2022
 }
 
 .flash-player {
+    position: relative;
     width: 640px;
     height: 385px;
     overflow: hidden;

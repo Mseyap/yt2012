@@ -5,7 +5,7 @@
     left: 0px;
     border: 1px #b1b1b1 solid;
     background-image: url("/player-imgs/main-bg.png");
-    width: 100%;
+    width: calc(100% - 2px);
     height: 23px;
     z-index: 6;
 }
