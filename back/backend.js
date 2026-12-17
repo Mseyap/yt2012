@@ -61,7 +61,52 @@ const hostname = config.alt_hostname
 const https = require("https")
 const fetch = require("node-fetch");
 const fs = require("fs")
+const nodePath = require("path")
 const app = express();
+
+// add a settings button at the bottom of every full html page
+function addSettingsButton(html, req) {
+    if(typeof(html) !== "string"
+    || html.indexOf(`id="yt2012-settings-footer"`) !== -1
+    || !/<\/body>/i.test(html)
+    || !/<(?:!doctype\s+html|html(?:\s|>))/i.test(html.slice(0, 1024))) {
+        return html
+    }
+    if(req && req.path
+    && (req.path.startsWith("/embed/")
+    || req.path.startsWith("/embedF/")
+    || req.path.startsWith("/leanback"))) {
+        return html
+    }
+
+    let label = yt2009_languages.apply_lang_to_code(
+        "lang_footer_2009flags", req
+    )
+    let footer = [
+        "",
+        "<!--yt2012-settings-footer-->",
+        `<link rel="stylesheet" href="/assets/site-assets/yt2012-settings-footer.css">`,
+        `<div id="yt2012-settings-footer" class="yt2012-settings-footer">`,
+        `    <a class="yt2012-settings-button" href="/yt2012_flags.htm">${label}</a>`,
+        `</div>`,
+        ""
+    ].join("\n")
+
+    let closeIndex = html.toLowerCase().lastIndexOf("</body>")
+    return html.slice(0, closeIndex) + footer + html.slice(closeIndex)
+}
+
+app.use((req, res, next) => {
+    const originalSend = res.send.bind(res)
+    res.send = function(body) {
+        try {
+            body = addSettingsButton(body, req)
+        }
+        catch(error) {}
+        return originalSend(body)
+    }
+    next()
+})
 
 // nodejs v5 polyfills
 try {
@@ -3351,6 +3396,31 @@ app.post("/pchelper_avatar_change", (req, res) => {
             break;
         }
     }
+})
+
+// serve static html files through res.send so the settings footer is added
+app.use((req, res, next) => {
+    if(req.method !== "GET" && req.method !== "HEAD") return next()
+    if(!/\.html?$/i.test(req.path)) return next()
+
+    let decodedPath
+    try {
+        decodedPath = decodeURIComponent(req.path)
+    }
+    catch(error) {
+        return next()
+    }
+
+    const rootDir = nodePath.resolve(__dirname, "..")
+    const filePath = nodePath.resolve(rootDir, "." + decodedPath)
+    if(filePath !== rootDir
+    && !filePath.startsWith(rootDir + nodePath.sep)) return next()
+
+    fs.readFile(filePath, (err, data) => {
+        if(err || !data) return next()
+        res.type("html")
+        res.send(data.toString())
+    })
 })
 
 app.use(express.static("../"))
