@@ -429,6 +429,17 @@
 		var mainpage_flags = ""
 		var global_flags = ""
 
+		// checkbox id prefix -> cookie name
+		var FLAG_GROUPS = {
+			"watch": "watch_flags",
+			"results": "results_flags",
+			"channel": "channel_flags",
+			"mainpage": "mainpage_flags",
+			"global": "global_flags"
+		}
+
+		// flag names used by update_cookies are derived from checkbox ids,
+		// not from label text, so every option is saved reliably.
 		function update_cookies() {
 			watch_flags = ""
 			results_flags = ""
@@ -437,21 +448,22 @@
 			global_flags = ""
 
 			var boxes = document.querySelectorAll("input[type='checkbox']");
-			for(var checkbox in boxes) {
+			for(var i = 0; i < boxes.length; i++) {
 				try {
-					var add_to = boxes[checkbox].id.split("-")[0]
-					var checked = boxes[checkbox].checked
-					var flag_name = document.querySelector("label[for='" + boxes[checkbox].id + "']").innerHTML
+					var box = boxes[i]
+					if(!box.id || box.id.indexOf("-") === -1) continue
+					var idParts = box.id.split("-")
+					var add_to = idParts[0]
+					if(!FLAG_GROUPS[add_to]) continue
 
-					// inputy 
+					var flag_name = idParts.slice(1).join("_")
 					var flag_input = ""
 					try {
-						flag_input = document.querySelector("#" + boxes[checkbox].id + "-input").value
+						flag_input = document.querySelector("#" + box.id + "-input").value
 					}
 					catch(error) {}
 
-					// dodawanie do zmiennej nazwa_flags
-					if(checked) {
+					if(box.checked) {
 						window[add_to + "_flags"] += flag_name + encodeURIComponent(flag_input) + ":"
 					}
 				}
@@ -468,39 +480,68 @@
 		}
 
 
-		// zaznaczanie wcześniej zapisanych flag
-		document.cookie.split(";").forEach(function(cookie) {
-			var flag_category = cookie.trimLeft().split("=")[0].split("_")[0]
-			var cookieValue = cookie.split("=")[1]
-
-			cookieValue.split(":").forEach(function(flag) {
-				try {
-					// custom handling for flags with textboxes
-					var flagElementName = "#" + flag_category + "-"
-										+ decodeURIComponent(
-						flag.split("_").join("-")
-					).split("|").join("")
-					if(!document.querySelector(flagElementName)) {
-						// probably a flag with an input textbox
-						var flagPartialName = flag.split("_")
-						flagPartialName.pop();
-						flagPartialName = flagPartialName.join("-")
-						if(flag_category + "-" + flagPartialName == flag_category + "-") return;
-
-						// determine the flag element
-						var fullFlag = document.querySelector("[id*=\"" + flag_category + "-" + flagPartialName + "\"]")
-						fullFlag.checked = true;
-						var flag_name = document.querySelector("label[for=\"" + fullFlag.id + "\"]").innerHTML
-						var flag_value = flag.replace(flag_name, "")
-						document.querySelector("#" + fullFlag.id + "-input").value = decodeURIComponent(flag_value)
-					} 
-
-					// normal flags
-					document.querySelector("#" + flag_category + "-" + flag.split("_").join("-")).checked = true;
+		// restore previously saved flags from cookies
+		(function restoreSavedFlags() {
+			Object.keys(FLAG_GROUPS).forEach(function(category) {
+				var cookieName = FLAG_GROUPS[category]
+				var cookieMatch = document.cookie.match(
+					new RegExp("(?:^|;\\s*)" + cookieName + "=([^;]*)")
+				)
+				if(!cookieMatch) return
+				var cookieValue = cookieMatch[1]
+				if(cookieValue.indexOf(":") === -1
+				&& cookieValue.indexOf("%3A") !== -1) {
+					// some older cookies had the flag separator percent-encoded
+					try { cookieValue = decodeURIComponent(cookieValue) } catch(error) {}
 				}
-				catch(error) {}
+
+				// checkboxes for this group, longest flag name first
+				var groupBoxes = []
+				var allBoxes = document.querySelectorAll("input[type='checkbox']")
+				for(var b = 0; b < allBoxes.length; b++) {
+					var box = allBoxes[b]
+					if(!box.id || box.id.indexOf(category + "-") !== 0) continue
+					groupBoxes.push({
+						"element": box,
+						"name": box.id.split("-").slice(1).join("_"),
+						"input": document.getElementById(box.id + "-input")
+					})
+				}
+				groupBoxes.sort(function(a, b) {
+					return b.name.length - a.name.length
+				})
+
+				cookieValue.split(":").forEach(function(flag) {
+					if(!flag) return
+					try {
+						// exact flag match (normal checkboxes)
+						for(var i = 0; i < groupBoxes.length; i++) {
+							if(flag === groupBoxes[i].name) {
+								groupBoxes[i].element.checked = true
+								return
+							}
+						}
+						// flag with a textbox value appended,
+						// e.g. only_old2013-01-01 or default_avataralways
+						for(var i = 0; i < groupBoxes.length; i++) {
+							var entry = groupBoxes[i]
+							if(entry.input && flag.indexOf(entry.name) === 0) {
+								entry.element.checked = true
+								var rawValue = flag.slice(entry.name.length)
+								try {
+									entry.input.value = decodeURIComponent(rawValue)
+								}
+								catch(error) {
+									entry.input.value = rawValue
+								}
+								return
+							}
+						}
+					}
+					catch(error) {}
+				})
 			})
-		})
+		})()
 
 
 		// expander pokazujący więcej informacji o fladze jak takie są
