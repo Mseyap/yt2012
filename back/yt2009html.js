@@ -2389,7 +2389,7 @@ https://web.archive.org/web/20091111/http://www.youtube.com/watch?v=${data.id}`
         } else {
             requiredCallbacks++
         }
-        code = code.replace("channel_name", yt2009utils.xss(author_name))
+        code = code.split("channel_name").join(yt2009utils.xss(author_name))
         code = code.split("channel_url").join(data.author_url)
         code = code.replace("upload_date", uploadDate)
         if(!useFlash && !data.live && !useSabr && !data.d) {
