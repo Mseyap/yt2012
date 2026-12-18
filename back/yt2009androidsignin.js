@@ -53,6 +53,57 @@ try {loginData = require("./androiddata.json")}
 catch(error) {}
 let datasyncId = null;
 let isFirstSignin = false;
+let refreshRetryTimeout = null;
+
+function isTokenValid() {
+    if(!loginData.yExpire) return false;
+    let expireMs = parseInt(loginData.yExpire) * 1000;
+    return !isNaN(expireMs) && Date.now() < expireMs;
+}
+
+function scheduleRefreshRetry() {
+    if(refreshRetryTimeout || !loginData.yExpire) return;
+    refreshRetryTimeout = setTimeout(() => {
+        refreshRetryTimeout = null;
+        if(!refreshing && loginData.yExpire && !isTokenValid()) {
+            refreshIfNeeded();
+        }
+    }, 1000 * 60);
+    if(refreshRetryTimeout.unref) refreshRetryTimeout.unref();
+}
+
+function invalidateAuth(reason) {
+    loginData.yAuth = "";
+    loginData.yExpire = 0;
+    refreshing = false;
+    if(refreshRetryTimeout) {
+        clearTimeout(refreshRetryTimeout);
+        refreshRetryTimeout = null;
+    }
+    try {
+        fs.writeFileSync("./androiddata.json", JSON.stringify(loginData));
+    }
+    catch(error) {}
+    gredir_work = true;
+    setTimeout(() => {
+        gredir_work = false;
+    }, 1000 * 60 * 5);
+    console.log(`
+
+==================================
+
+your saved YouTube account authorization expired
+and could not be refreshed (${reason.split("\n")[0]}).
+
+to sign in again, open:
+http://${config.ip}:${config.port}/gredir
+
+(this link is valid for 5 minutes)
+
+==================================
+
+`);
+}
 
 const failMsg = `
 
@@ -119,10 +170,19 @@ paste it here when instructed and press ENTER.
 
 // authorization token needs refreshing
 function refreshIfNeeded() {
-    if(loginData.yExpire
-    && Date.now() >= ((parseInt(loginData.yExpire) * 1000) - (1000 * 120))) {
+    if(refreshing || !loginData.yExpire) return;
+    let expireMs = parseInt(loginData.yExpire) * 1000;
+    if(isNaN(expireMs)) {
+        invalidateAuth("invalid expiry timestamp");
+        return;
+    }
+    if(Date.now() >= (expireMs - (1000 * 120))) {
         console.log("android youtube token set to refresh!")
         refreshing = true;
+        if(refreshRetryTimeout) {
+            clearTimeout(refreshRetryTimeout);
+            refreshRetryTimeout = null;
+        }
         setTimeout(() => {getYTAuth()}, 100)
     }
 }
@@ -131,6 +191,14 @@ refreshIfNeeded()
 
 // test whether sign in is needed
 if(!loginData.yExpire) {
+    if(loginData.email && loginData.gToken) {
+        // there was an account configured earlier but its auth expired;
+        // allow re-authorization for a few minutes after startup
+        gredir_work = true;
+        setTimeout(() => {
+            gredir_work = false;
+        }, 1000 * 60 * 5)
+    }
     const vids = [
         "evJ6gX1lp2o", "dQw4w9WgXcQ", "jNQXAC9IVRw",
         "yQwPhCI_qO0", "ts2a9cW4nLY"
@@ -179,8 +247,10 @@ if(!loginData.yExpire) {
                 console.log(msg)
             }
         })
+    }).catch(error => {
+        console.log("sign-in requirement test failed: " + error.message)
     })
-} else {
+} else if(isTokenValid()) {
     gredir_work = false;
     testSignIn()
 }
@@ -257,7 +327,7 @@ token:<input type="text" name="token" required><br>
     },
 
     "needed": function() {
-        return loginData.yExpire > 0
+        return Boolean(isTokenValid())
     },
 
     "getData": function() {
@@ -288,6 +358,7 @@ token:<input type="text" name="token" required><br>
 
 // pull new youtube authorization token
 function getYTAuth() {
+    refreshing = true;
     fetch("https://android.googleapis.com/auth", {
         "method": "POST",
         "headers": {
@@ -323,24 +394,51 @@ function getYTAuth() {
     }).then(r => {
         console.log("youtube access token response status: " + r.status)
         let status = r.status;
-        r.text().then(r => {
+        return r.text().then(body => {
             if(status !== 200) {
-                console.log(errorMsg + status + " / " + r + "\n(Y)")
+                let errorSnippet = body.replace(/\s+/g, " ").trim().slice(0, 200)
+                console.log(errorMsg + status + " / " + errorSnippet + "\n(Y)")
+                if(status === 400 || status === 401 || status === 403
+                || body.includes("BadAuthentication")
+                || body.includes("Invalid")) {
+                    // the saved android token cannot be refreshed anymore
+                    invalidateAuth(status + " " + errorSnippet)
+                } else {
+                    refreshing = false;
+                    scheduleRefreshRetry()
+                }
                 return;
             }
 
-            let auth = r.split("Auth=")[1].split("\n")[0]
-            let expire = r.split("Expiry=")[1].split("\n")[0]
+            let auth = (body.split("Auth=")[1] || "").split("\n")[0]
+            let expire = (body.split("Expiry=")[1] || "").split("\n")[0]
+            if(!auth || !expire) {
+                console.log("youtube access token response was missing Auth/Expiry")
+                refreshing = false;
+                scheduleRefreshRetry()
+                return;
+            }
 
             loginData.yAuth = auth;
             loginData.yExpire = expire;
-
             refreshing = false;
+            gredir_work = false;
+            if(refreshRetryTimeout) {
+                clearTimeout(refreshRetryTimeout);
+                refreshRetryTimeout = null;
+            }
 
             console.log("youtube authorization pulled! testing..")
-            fs.writeFileSync("./androiddata.json", JSON.stringify(loginData))
+            try {
+                fs.writeFileSync("./androiddata.json", JSON.stringify(loginData))
+            }
+            catch(error) {}
             testSignIn()
         })
+    }).catch(error => {
+        console.log("youtube access token request failed: " + error.message)
+        refreshing = false;
+        scheduleRefreshRetry()
     })
 }
 

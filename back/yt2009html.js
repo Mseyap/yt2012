@@ -478,10 +478,39 @@ module.exports = {
                     "method": "POST",
                     "body": pbmsg,
                     "agent": yt2009utils.createFetchAgent()
-                }).then(r => {r.buffer().then(r => {
-                    let player = yt2009utils.protoportPlayer(r)
+                }).then(r => {
+                    if(r.status !== 200) {
+                        return r.text().then(text => {
+                            throw new Error(
+                                `HTTP ${r.status}: `
+                                + text.slice(0, 180).replace(/\s+/g, " ")
+                            )
+                        })
+                    }
+                    return r.buffer().then(b => {
+                        try {
+                            return yt2009utils.protoportPlayer(b)
+                        }
+                        catch(error) {
+                            throw new Error(
+                                `invalid protobuf (${b.length} bytes, `
+                                + `${r.headers.get("content-type") || "no content-type"})`
+                                + `: ${error.message}`
+                            )
+                        }
+                    })
+                }).then(player => {
                     onPlayerReceived(player)
-                })})
+                }).catch(error => {
+                    console.log(
+                        `[${id}] android player protobuf request failed: `
+                        + error.message
+                    )
+                    // fall back to the regular JSON player endpoint
+                    yt2009utils.pullBarePlayer(id, (data) => {
+                        onPlayerReceived(data)
+                    })
+                })
             })
             return;
         }

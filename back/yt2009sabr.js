@@ -424,17 +424,66 @@ module.exports = {
             rHeaders["Content-Type"] = "application/x-protobuf"
             rHeaders["x-goog-api-format-version"] = "2"
             rHeaders["x-goog-visitor-id"] = yt2009exports.read().visitor
+            function useOnesiePlayer() {
+                yt2009utils.wyjebaTypuOnesie(p.id, (data) => {
+                    extractPlayerData(data)
+                    processPlayer(players[p.id])
+                })
+            }
+            function fallbackToJsonPlayer() {
+                yt2009utils.pullBarePlayer(p.id, (data) => {
+                    if(data
+                    && data.playabilityStatus
+                    && data.playabilityStatus.status == "LOGIN_REQUIRED") {
+                        useOnesiePlayer()
+                        return
+                    }
+                    extractPlayerData(data)
+                    processPlayer(players[p.id])
+                })
+            }
             yt2009utils.craftPlayerProto(p.id, (pbmsg) => {
                 fetch("https://youtubei.googleapis.com/youtubei/v1/player", {
                     "headers": rHeaders,
                     "method": "POST",
                     "body": pbmsg,
                     "agent": yt2009utils.createFetchAgent()
-                }).then(r => {r.buffer().then(b => {
-                    let player = yt2009utils.protoportPlayer(b)
+                }).then(r => {
+                    if(r.status !== 200) {
+                        return r.text().then(text => {
+                            throw new Error(
+                                `HTTP ${r.status}: `
+                                + text.slice(0, 180).replace(/\s+/g, " ")
+                            )
+                        })
+                    }
+                    return r.buffer().then(b => {
+                        try {
+                            return yt2009utils.protoportPlayer(b)
+                        }
+                        catch(error) {
+                            throw new Error(
+                                `invalid protobuf (${b.length} bytes, `
+                                + `${r.headers.get("content-type") || "no content-type"})`
+                                + `: ${error.message}`
+                            )
+                        }
+                    })
+                }).then(player => {
                     extractPlayerData(player)
                     processPlayer(player)
-                })})
+                }).catch(error => {
+                    console.log(
+                        `[sabr/${playbackSession}] player request failed: `
+                        + error.message
+                    )
+                    if(config.wyjeba_typu_onesie
+                    || yt2009exports.read().session_use_onesie) {
+                        useOnesiePlayer()
+                    } else {
+                        fallbackToJsonPlayer()
+                    }
+                })
             })
         }
     },

@@ -2,6 +2,7 @@ const fetch = require("node-fetch")
 const https = require("https")
 const zlib = require("zlib")
 const net = require("net")
+const dns = require("dns")
 const constants = require("./yt2009constants.json")
 const yt2009exports = require("./yt2009exports")
 const fs = require("fs")
@@ -46,6 +47,65 @@ function devlog(text) {
     if(config.env == "dev") {
         console.log(text)
     }
+}
+
+// some VPN DNS servers answer legacy googlevideo hosts with 0.0.0.0;
+// fall back to DNS-over-HTTPS when the system resolver returns a blocked address
+let dohLookupCache = {};
+function lookupWithDoh(hostname, options, callback) {
+    dns.lookup(hostname, options, (error, address, family) => {
+        let wantsAll = options && typeof(options) === "object" && options.all;
+        let blocked = !error && (
+            (typeof(address) === "string"
+            && (address === "0.0.0.0" || address === "::"))
+            || (wantsAll && Array.isArray(address)
+            && address.every(a => a.address === "0.0.0.0"
+                               || a.address === "::"))
+        )
+        if(!error && !blocked) {
+            callback(null, address, family)
+            return
+        }
+
+        let cached = dohLookupCache[hostname]
+        if(cached && cached.expires > Date.now()) {
+            if(wantsAll) callback(null, cached.addresses)
+            else callback(
+                null, cached.addresses[0].address,
+                cached.addresses[0].family
+            )
+            return
+        }
+
+        let url = [
+            "https://dns.google/resolve?name=",
+            encodeURIComponent(hostname),
+            "&type=A"
+        ].join("")
+        fetch(url, {"timeout": 7000}).then(r => r.json()).then(j => {
+            let answers = (j && j.Answer || []).filter(a => {
+                return a.type === 1 && a.data
+                    && a.data !== "0.0.0.0"
+            })
+            if(!answers.length) {
+                throw new Error("no A records returned")
+            }
+            let addresses = answers.map(a => ({
+                "address": a.data,
+                "family": net.isIPv6(a.data) ? 6 : 4
+            }))
+            let ttl = parseInt(answers[0].TTL) || 60
+            ttl = Math.min(Math.max(ttl, 30), 300)
+            dohLookupCache[hostname] = {
+                "expires": Date.now() + (ttl * 1000),
+                "addresses": addresses
+            }
+            if(wantsAll) callback(null, addresses)
+            else callback(null, addresses[0].address, addresses[0].family)
+        }).catch(dohError => {
+            callback(error || dohError, address, family)
+        })
+    })
 }
 
 module.exports = {
@@ -1662,9 +1722,38 @@ module.exports = {
                     "method": "POST",
                     "body": pbmsg,
                     "agent": this.createFetchAgent()
-                }).then(r => {r.buffer().then(b => {
-                    parseResponse(this.protoportPlayer(b), fname)
-                })})
+                }).then(r => {
+                    if(r.status !== 200) {
+                        return r.text().then(text => {
+                            throw new Error(
+                                `HTTP ${r.status}: `
+                                + text.slice(0, 180).replace(/\s+/g, " ")
+                            )
+                        })
+                    }
+                    return r.buffer().then(b => {
+                        try {
+                            return this.protoportPlayer(b)
+                        }
+                        catch(error) {
+                            throw new Error(
+                                `invalid protobuf (${b.length} bytes, `
+                                + `${r.headers.get("content-type") || "no content-type"})`
+                                + `: ${error.message}`
+                            )
+                        }
+                    })
+                }).then(player => {
+                    parseResponse(player, fname)
+                }).catch(error => {
+                    console.log(
+                        `[${id}] player protobuf request failed: `
+                        + error.message
+                    )
+                    this.pullBarePlayer(id, (r) => {
+                        parseResponse(r, fname)
+                    }, {"tryOldVersion": true})
+                })
             })
             return;
         }
@@ -1937,9 +2026,31 @@ module.exports = {
                     requestPlayer()
                     return;
                 }
-                r.json().then(r => {
+                if(r.status >= 400) {
+                    return r.text().then(text => {
+                        throw new Error(
+                            `HTTP ${r.status}: `
+                            + text.slice(0, 180).replace(/\s+/g, " ")
+                        )
+                    })
+                }
+                return r.json().then(r => {
                     processPlayerResponse(r)
                 })
+            }).catch(error => {
+                console.log(
+                    `[player] JSON player request failed for ${id}: `
+                    + error.message
+                )
+                if(!receivedPlayerResponse) {
+                    processPlayerResponse({
+                        "error": error.message,
+                        "playabilityStatus": {
+                            "status": "ERROR",
+                            "reason": "player request failed"
+                        }
+                    })
+                }
             })
         }
 
@@ -3073,7 +3184,7 @@ module.exports = {
             return a;
         }
         if(!formats) {
-            return bp;
+            formats = {};
         }
         if(formats.nondashformatList) {
             if(!bp.streamingData) {
@@ -3216,6 +3327,10 @@ module.exports = {
     },
 
 
+    "createDohFetchAgent": function() {
+        return new https.Agent({"lookup": lookupWithDoh})
+    },
+
     "createFetchAgent": function(pickedAddress) {
         if(pickedAddress) {
             return new https.Agent({
@@ -3340,6 +3455,7 @@ module.exports = {
         let slowRetried = false;
         let gotResponse = false;
         let sentCallback = false;
+        let createDohFetchAgent = this.createDohFetchAgent;
 
         function readyToPull() {
             if(slowRetried) return;
@@ -3352,7 +3468,8 @@ module.exports = {
                     "user-agent": androidHeaders.headers["user-agent"]
                 },
                 "method": "POST",
-                "body": requestBody
+                "body": requestBody,
+                "agent": createDohFetchAgent()
             }).then(r => {r.buffer().then(r => {
                 gotResponse = true;
                 yt2009exports.read().umpParseFun(r, (data) => {
@@ -3384,7 +3501,19 @@ module.exports = {
                     }
                     catch(error){}})
                 }, false, {"parseAsOnesieWyjebka": true})
-            })})
+            })}).catch(error => {
+                console.log("onesie player request failed: " + error.message)
+                if(!sentCallback) {
+                    sentCallback = true
+                    callback({
+                        "error": error.message,
+                        "playabilityStatus": {
+                            "status": "ERROR",
+                            "reason": "onesie request failed"
+                        }
+                    })
+                }
+            })
         }
 
         setTimeout(() => {
@@ -3501,13 +3630,19 @@ module.exports = {
             "&cmo=td=c.youtube.com&sc=yes"
         ].join("")
         fetch(initialUrl, {
-            "headers": androidHeaders.headers
+            "headers": androidHeaders.headers,
+            "agent": this.createDohFetchAgent()
         }).then(r => {r.text().then(r => {
             wyjebaData.initialonesieurl = r;
             if(callback) {
                 callback()
             }
-        })})
+        })}).catch(error => {
+            console.log("onesie server config fetch failed: " + error.message)
+            if(callback) {
+                callback()
+            }
+        })
     },
 
     "initWyjeba": function(callback) {
